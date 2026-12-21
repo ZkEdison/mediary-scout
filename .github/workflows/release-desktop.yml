@@ -1,0 +1,475 @@
+name: Release Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2026.09.28)"
+        required: true
+      dry_run:
+        description: "Build the branch selected in Run workflow, not the tag's commit. The tag only sets the version number and which release-notes file to check. Does not publish a Release."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Releases publish one at a time. If tags are pushed faster than a release takes (~40 min), only the newest waiting one runs, so the newest tag ends up as Latest.
+concurrency:
+  group: release-desktop
+  cancel-in-progress: false
+
+env:
+  ELECTRON_VERSION: "33.4.11"
+
+jobs:
+  # Seconds, before the 30-minute builds: the tag must be a release tag and its
+  # release notes must exist. Resolves which commit every job builds.
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      ref: ${{ steps.resolve.outputs.ref }}
+    steps:
+      - name: Resolve tag and commit
+        id: resolve
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then TAG="$INPUT_TAG"; else TAG="$GITHUB_REF_NAME"; fi
+          if ! printf '%s' "$TAG" | grep -Eq '^v20[0-9]{2}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])(\.([2-9]|[1-9][0-9]+))?$'; then
+            echo "::error::$TAG is not a release tag (vYYYY.MM.DD or vYYYY.MM.DD.N)"
+            exit 1
+          fi
+          # GNU date rejects a day that does not exist; a rollover would print a different date.
+          YYYY=${TAG:1:4} MM=${TAG:6:2} DD=${TAG:9:2}
+          if [ "$(date -u -d "$YYYY-$MM-$DD" +%F 2>/dev/null || true)" != "$YYYY-$MM-$DD" ]; then
+            echo "::error::$TAG is not a release tag (vYYYY.MM.DD or vYYYY.MM.DD.N)"
+            exit 1
+          fi
+          # A dry run builds the dispatched branch, which has no tag. A real release's ref must
+          # point at a commit: an annotated tag is invisible to the 「更新」 feed.
+          if [ "$DRY_RUN" != "true" ]; then
+            TYPE=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.type)
+            if [ "$TYPE" != "commit" ]; then
+              echo "::error::$TAG is an annotated tag. Release tags must be lightweight: git tag -d $TAG && git push origin :refs/tags/$TAG, then git tag $TAG <commit> && git push origin $TAG"
+              exit 1
+            fi
+          fi
+          # A dry run builds the dispatched branch; a release builds the tag.
+          if [ "$DRY_RUN" = "true" ]; then REF="$GITHUB_SHA"; else REF="$TAG"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "Building $TAG from $REF"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.ref }}
+
+      - name: Require release notes
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          NOTES="release-notes/$TAG.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "::error::$NOTES is missing. Write the release notes before tagging."
+            exit 1
+          fi
+          if ! grep -Eq '^[[:space:]]*[-*][[:space:]]+(新增|改进|修复)[[:space:]]+' "$NOTES"; then
+            echo "::error::$NOTES has no 新增 / 改进 / 修复 lines."
+            exit 1
+          fi
+
+  build-macos:
+    needs: preflight
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build Next standalone server
+        run: npm run build:web
+
+      - name: Build desktop TypeScript
+        run: npm run build --workspace @media-track/desktop
+
+      # App version from the tag (v2026.09.28 → 2026.928.0), and the commit into the
+      # standalone server as BUILD_COMMIT, which the settings 「更新」 tab reads.
+      - name: Stamp release version and build commit
+        id: stamp
+        shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: node apps/desktop/scripts/stamp-release.cjs "$TAG"
+
+      # Turbopack also emits a hashed copy of better-sqlite3 under
+      # standalone/apps/web/.next/node_modules/ and the generated server code
+      # requires THAT copy — so every better_sqlite3.node in the standalone
+      # tree must be swapped, not just node_modules/better-sqlite3/.
+      - name: Swap better-sqlite3 to Electron ABI (all copies)
+        run: |
+          (cd apps/web/.next/standalone/node_modules/better-sqlite3 && npx prebuild-install -r electron -t ${{ env.ELECTRON_VERSION }})
+          SRC="apps/web/.next/standalone/node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+          # Real copies in the standalone tree (null-delimited; no -L so the
+          # traversal stays inside the tree)
+          find apps/web/.next/standalone -name "better_sqlite3.node" -print0 | while IFS= read -r -d '' f; do
+            [ "$f" -ef "$SRC" ] && continue
+            echo "Replacing $f"
+            cp "$SRC" "$f"
+          done
+          # Turbopack's hashed entries under .next/node_modules are LINKS
+          # (electron-builder dereferences them at package time) — write through
+          # each link's resolved path so the target gets the swapped binary
+          # wherever it actually lives.
+          for d in apps/web/.next/standalone/apps/web/.next/node_modules/better-sqlite3-*; do
+            t="$d/build/Release/better_sqlite3.node"
+            [ -e "$t" ] || continue
+            [ "$t" -ef "$SRC" ] && continue
+            echo "Replacing $t (via link)"
+            cp "$SRC" "$t"
+          done
+
+      - name: Verify ABI swap actually happened
+        run: |
+          cat > /tmp/abi-check.js <<'SCRIPT'
+          const Database = require(process.env.GITHUB_WORKSPACE + '/apps/web/.next/standalone/node_modules/better-sqlite3');
+          new Database(':memory:').exec('CREATE TABLE t(x)');
+          console.log('ABI_OK modules=' + process.versions.modules);
+          SCRIPT
+          ELECTRON_RUN_AS_NODE=1 "$(npm root)/electron/dist/Electron.app/Contents/MacOS/Electron" /tmp/abi-check.js
+          # Every copy the packaged app can dereference (real files in the
+          # standalone tree + the resolved targets of Turbopack's hashed link
+          # entries) must be byte-identical to the swapped one.
+          SRC="apps/web/.next/standalone/node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+          REF=$(shasum -a 256 "$SRC" | cut -d' ' -f1)
+          check() {
+            H=$(shasum -a 256 "$1" | cut -d' ' -f1)
+            echo "$H  $1"
+            if [ "$H" != "$REF" ]; then
+              echo "::error::ABI swap missed a copy: $1"
+              exit 1
+            fi
+          }
+          find apps/web/.next/standalone -name "better_sqlite3.node" -print0 | while IFS= read -r -d '' f; do
+            check "$f"
+          done
+          for d in apps/web/.next/standalone/apps/web/.next/node_modules/better-sqlite3-*; do
+            t="$d/build/Release/better_sqlite3.node"
+            [ -e "$t" ] || continue
+            check "$t"
+          done
+
+      - name: Import signing certificate
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/build.keychain-db"
+          KC_PASS=$(uuidgen)
+          echo "$MAC_CERT_P12_BASE64" | base64 -D -o /tmp/cert.p12
+          security create-keychain -p "$KC_PASS" "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -t 3600 -u "$KC"
+          security import /tmp/cert.p12 -k "$KC" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security list-keychains -s "$KC"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC"
+          rm /tmp/cert.p12
+
+      - name: Package + sign + notarize DMG
+        env:
+          CSC_NAME: "Qinghai Wu (P8GK36YA6D)"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run dist --workspace @media-track/desktop
+
+      - name: Check the version and commit inside the app
+        env:
+          APP_VERSION: ${{ steps.stamp.outputs.app_version }}
+        run: |
+          APP=$(find apps/desktop/dist-app -maxdepth 2 -type d -name "Mediary Scout.app" | head -1)
+          [ -n "$APP" ] || { echo "::error::no Mediary Scout.app under apps/desktop/dist-app"; exit 1; }
+          GOT_COMMIT=$(tr -d '[:space:]' < "$APP/Contents/Resources/app/apps/web/BUILD_COMMIT")
+          [ "$GOT_COMMIT" = "$(git rev-parse HEAD)" ] || { echo "::error::BUILD_COMMIT $GOT_COMMIT is not HEAD"; exit 1; }
+          GOT_VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
+          [ "$GOT_VERSION" = "$APP_VERSION" ] || { echo "::error::app version $GOT_VERSION is not $APP_VERSION"; exit 1; }
+          found=
+          for f in apps/desktop/dist-app/*.dmg; do
+            case "$f" in
+              *"-${APP_VERSION}-"*) found=1 ;;
+            esac
+          done
+          [ -n "$found" ] || { echo "::error::no .dmg named with $APP_VERSION"; exit 1; }
+          echo "STAMP OK: $GOT_VERSION $GOT_COMMIT"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: apps/desktop/dist-app/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    needs: preflight
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build Next standalone server
+        run: npm run build:web
+
+      - name: Build desktop TypeScript
+        run: npm run build --workspace @media-track/desktop
+
+      # App version from the tag (v2026.09.28 → 2026.928.0), and the commit into the
+      # standalone server as BUILD_COMMIT, which the settings 「更新」 tab reads.
+      - name: Stamp release version and build commit
+        id: stamp
+        shell: bash
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: node apps/desktop/scripts/stamp-release.cjs "$TAG"
+
+      # Turbopack also emits a hashed copy of better-sqlite3 under
+      # standalone/apps/web/.next/node_modules/ and the generated server code
+      # requires THAT copy — so every better_sqlite3.node in the standalone
+      # tree must be swapped, not just node_modules/better-sqlite3/.
+      - name: Swap better-sqlite3 to Electron ABI (all copies)
+        shell: pwsh
+        run: |
+          $bsqDir = "apps/web/.next/standalone/node_modules/better-sqlite3"
+          $bsqVersion = (Get-Content "$bsqDir/package.json" | ConvertFrom-Json).version
+          $abiMap = @{ "33.4.11" = 130 }
+          $abi = $abiMap[$env:ELECTRON_VERSION]
+          if (-not $abi) { throw "No ABI mapping for Electron $env:ELECTRON_VERSION — update the abiMap" }
+          $url = "https://github.com/WiseLibs/better-sqlite3/releases/download/v$bsqVersion/better-sqlite3-v$bsqVersion-electron-v$abi-win32-x64.tar.gz"
+          Write-Host "Downloading $url"
+          $tmpFile = Join-Path $env:TEMP "bsq.tar.gz"
+          Invoke-WebRequest -Uri $url -OutFile $tmpFile
+          $extractDir = Join-Path $env:TEMP "bsq-extract"
+          New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+          tar -xzf $tmpFile -C $extractDir
+          $nodeFile = Get-ChildItem -Path $extractDir -Recurse -Filter "better_sqlite3.node" | Select-Object -First 1
+          if (-not $nodeFile) { throw "better_sqlite3.node not found in archive" }
+          # Show what Turbopack's hashed node_modules entries actually are
+          # (on Windows they are junctions/symlinks whose ABSOLUTE target is the
+          # hoisted ROOT node_modules, and Get-ChildItem -Recurse does not enter
+          # reparse points — electron-builder dereferences them at package time).
+          foreach ($d in @("apps/web/.next/node_modules", "apps/web/.next/standalone/apps/web/.next/node_modules")) {
+            if (Test-Path $d) {
+              Get-ChildItem $d -Filter "better-sqlite3*" | ForEach-Object { Write-Host "NEXT_NM: $($_.FullName) LinkType=$($_.LinkType) Target=$($_.Target)" }
+            }
+          }
+          # Replace every copy the packaged app can dereference: real files in
+          # the standalone tree (plain -Recurse skips reparse points, so this
+          # stays inside the tree), the resolved targets of Turbopack's hashed
+          # link entries (enumerated explicitly, not by following links), and
+          # the root node_modules copy (the junctions' ultimate target).
+          $targets = @(Get-ChildItem -Path "apps/web/.next/standalone" -Recurse -Filter "better_sqlite3.node" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty FullName)
+          $targets += @(Get-Item "apps/web/.next/standalone/apps/web/.next/node_modules/better-sqlite3-*/build/Release/better_sqlite3.node" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty FullName)
+          $rootCopy = "node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+          if (Test-Path $rootCopy) { $targets += (Resolve-Path $rootCopy).Path }
+          $targets = @($targets | Select-Object -Unique)
+          if (-not $targets) { throw "no better_sqlite3.node found to replace" }
+          foreach ($t in $targets) {
+            Write-Host "Replacing $t"
+            Copy-Item -Path $nodeFile.FullName -Destination $t -Force
+          }
+          Remove-Item $tmpFile, $extractDir -Recurse -Force
+
+      - name: Verify ABI swap actually happened
+        shell: pwsh
+        run: |
+          $bsqPath = (Resolve-Path "apps/web/.next/standalone/node_modules/better-sqlite3").Path -replace '\\','/'
+          $abiCheck = Join-Path $env:TEMP "abi-check.js"
+          "const Database = require('$bsqPath'); new Database(':memory:').exec('CREATE TABLE t(x)'); console.log('ABI_OK modules=' + process.versions.modules);" | Out-File -Encoding utf8 $abiCheck
+          $env:ELECTRON_RUN_AS_NODE = "1"
+          & "$(npm root)/electron/dist/electron.exe" $abiCheck
+          if ($LASTEXITCODE -ne 0) { throw "electron ABI check failed" }
+          # Every copy the packaged app can dereference (real files in the
+          # standalone tree + the resolved targets of the hashed link entries +
+          # the root node_modules copy) must be byte-identical to the swapped one.
+          $ref = (Get-FileHash "apps/web/.next/standalone/node_modules/better-sqlite3/build/Release/better_sqlite3.node").Hash
+          $files = @(Get-ChildItem -Path "apps/web/.next/standalone" -Recurse -Filter "better_sqlite3.node" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty FullName)
+          $files += @(Get-Item "apps/web/.next/standalone/apps/web/.next/node_modules/better-sqlite3-*/build/Release/better_sqlite3.node" -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty FullName)
+          $rootCopy = "node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+          if (Test-Path $rootCopy) { $files += (Resolve-Path $rootCopy).Path }
+          foreach ($f in ($files | Select-Object -Unique)) {
+            $h = (Get-FileHash $f).Hash
+            Write-Host "$h  $f"
+            if ($h -ne $ref) { throw "ABI swap missed a copy: $f" }
+          }
+
+      - name: Package Windows installer
+        run: npm run dist --workspace @media-track/desktop
+        env:
+          CSC_LINK: ""
+          CSC_KEY_PASSWORD: ""
+
+      # Release gate: install the freshly-built exe on this runner and require
+      # the app to actually boot and serve HTTP 200 before anything is
+      # uploaded. Catches packaging-level breakage (e.g. wrong-ABI native
+      # modules) that build-time checks can't see.
+      - name: Smoke test installer (install + launch + health)
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path "apps/desktop/dist-app" -Filter "*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "no installer exe found in dist-app" }
+          Write-Host "Installing $($installer.FullName)"
+          Start-Process -FilePath $installer.FullName -ArgumentList "/S" -Wait
+          # electron-builder's per-user NSIS always installs under
+          # LOCALAPPDATA\Programs — bounded-depth search there only; if the
+          # install location ever changes this fails loud and we update it.
+          $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs" -Recurse -Depth 2 -Filter "Mediary Scout.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw "installed Mediary Scout.exe not found under $env:LOCALAPPDATA\Programs" }
+          Write-Host "EXE: $exe"
+          $env:ELECTRON_ENABLE_LOGGING = "1"
+          $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput "$env:TEMP\electron-stdout.txt" -RedirectStandardError "$env:TEMP\electron-stderr.txt"
+          $manifest = Join-Path $env:USERPROFILE ".mediary\agent.json"
+          $deadline = (Get-Date).AddSeconds(120)
+          $healthy = $false
+          $crashed = $false
+          while ((Get-Date) -lt $deadline) {
+            if ($proc.HasExited) { $crashed = $true; break }
+            if (Test-Path $manifest) {
+              try {
+                $baseUrl = (Get-Content $manifest | ConvertFrom-Json).baseUrl
+                $resp = Invoke-WebRequest -Uri $baseUrl -TimeoutSec 5
+                if ($resp.StatusCode -eq 200) { $healthy = $true; break }
+              } catch {}
+            }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          Write-Host "=== ELECTRON STDERR (first 40 lines) ==="
+          Get-Content "$env:TEMP\electron-stderr.txt" -ErrorAction SilentlyContinue | Select-Object -First 40
+          if (Select-String -Path "$env:TEMP\electron-stderr.txt" -Pattern "NODE_MODULE_VERSION" -Quiet) {
+            throw "ABI mismatch in packaged app"
+          }
+          if ($crashed) { throw "Electron process exited early with code $($proc.ExitCode)" }
+          if (-not $healthy) { throw "installed app never answered 200 on its baseUrl within 120s" }
+          Write-Host "SMOKE OK: $baseUrl answered 200"
+
+      - name: Check the version and commit inside the installed app
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.stamp.outputs.app_version }}
+        run: |
+          $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs" -Recurse -Depth 2 -Filter "Mediary Scout.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw "installed Mediary Scout.exe not found under $env:LOCALAPPDATA\Programs" }
+          $stamp = Join-Path (Split-Path $exe) "resources\app\apps\web\BUILD_COMMIT"
+          if (-not (Test-Path $stamp)) { throw "BUILD_COMMIT missing in the installed app: $stamp" }
+          $got = (Get-Content $stamp -Raw).Trim()
+          $head = (git rev-parse HEAD).Trim()
+          if ($got -ne $head) { throw "installed BUILD_COMMIT $got is not HEAD $head" }
+          $productVersion = (Get-Item $exe).VersionInfo.ProductVersion
+          if (-not $productVersion -or -not $productVersion.StartsWith($env:APP_VERSION)) { throw "exe ProductVersion '$productVersion' does not start with $env:APP_VERSION" }
+          Write-Host "STAMP OK: $productVersion $got"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: apps/desktop/dist-app/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  # Atomic release gate: nothing reaches the Releases page unless BOTH
+  # platform builds (including the Windows install-and-boot smoke test)
+  # succeeded. Publishing from a single job prevents the mixed-version
+  # state where a fresh DMG sits next to a stale EXE because one
+  # platform's gate failed after the other had already uploaded.
+  release:
+    needs: [preflight, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+
+      - name: Compose release notes
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          BODY="$RUNNER_TEMP/release-body.md"
+          # The Release title carries the version: drop the file's "# vYYYY.MM.DD" heading.
+          sed '1{/^# /d;}' "release-notes/$TAG.md" > "$BODY"
+          cat >> "$BODY" <<'EOF'
+
+          ---
+
+          **桌面版**：macOS（Apple 芯片）下载 `.dmg`，Windows 下载 `.exe`。覆盖安装，数据和设置都会保留。
+
+          **Docker 自部署**：按[升级说明](https://github.com/fancydirty/mediary-scout/blob/main/docs/deploy.md#升级)更新。
+          EOF
+          cat "$BODY"
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A newly created Release becomes Latest unless we say otherwise. Re-publishing an
+      # older tag must not steal Latest from a newer date release.
+      - name: Decide whether this release is Latest
+        id: latest
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          CURRENT=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          MAKE_LATEST=true
+          if printf '%s' "$CURRENT" | grep -Eq '^v20[0-9]{2}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])(\.([2-9]|[1-9][0-9]+))?$'; then
+            NEWER=$(printf '%s\n%s\n' "$TAG" "$CURRENT" | sort -V | tail -1)
+            if [ "$NEWER" = "$CURRENT" ] && [ "$CURRENT" != "$TAG" ]; then
+              MAKE_LATEST=false
+            fi
+          fi
+          echo "make_latest=$MAKE_LATEST (current: ${CURRENT:-none})"
+          echo "make_latest=$MAKE_LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Upload DMG + installer to GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          name: 巡影 ${{ needs.preflight.outputs.tag }}
+          body_path: ${{ runner.temp }}/release-body.md
+          make_latest: ${{ steps.latest.outputs.make_latest }}
+          files: |
+            dist/*.dmg
+            dist/*.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: false
