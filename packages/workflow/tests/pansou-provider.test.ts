@@ -1,7 +1,16 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
-import { PanSouResourceProvider, normalizeResourceType } from "../src/index.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createPanSouResourceProviderFromEnv,
+  DEFAULT_PANSOU_MAX_SEARCH_ATTEMPTS,
+  DEFAULT_PANSOU_SEARCH_POLL_MS,
+  PANSOU_MAX_SEARCH_ATTEMPTS_ENV,
+  PANSOU_SEARCH_POLL_MS_ENV,
+  PanSouResourceProvider,
+  normalizeResourceType,
+} from "../src/index.js";
+import { scoreResourceTitle } from "../src/resource-quality.js";
 
 describe("PanSouResourceProvider", () => {
   it("never has more than two searches in flight against one server, even across providers", async () => {
@@ -34,20 +43,32 @@ describe("PanSouResourceProvider", () => {
     // Each search polls 3 times with waits in between. From each keyword's first
     // request start to its last request end, at most two keywords overlap.
     const spans = new Map<string, { start: number; end: number }>();
+    const rounds = new Map<string, number>();
     let clock = 0;
     const provider = new PanSouResourceProvider({
       baseURL: "https://polls.example",
       maxSearchAttempts: 3,
       searchPollMs: 2,
+      env: {},
       fetchJson: async (_url, init) => {
         const kw = JSON.parse(String(init?.body)).kw as string;
         const span = spans.get(kw) ?? { start: (clock += 1), end: 0 };
         spans.set(kw, span);
         await new Promise((resolve) => setTimeout(resolve, 2));
         span.end = clock += 1;
-        // A new link on every poll keeps the provider polling all 3 attempts.
-        const links = Array.from({ length: clock }, (_, i) => ({ type: "magnet", url: `magnet:?xt=urn:btih:${kw}${i}` }));
-        return { code: 0, data: { results: [{ title: kw, links }] } };
+        // A fresh channel post with new links on every poll keeps the provider
+        // polling all 3 attempts (a title+source repeated across rounds would be
+        // deduped as the same post under the cross-round merge rules).
+        const round = (rounds.get(kw) ?? 0) + 1;
+        rounds.set(kw, round);
+        const links = Array.from({ length: clock }, (_, i) => ({
+          type: "magnet",
+          url: `magnet:?xt=urn:btih:${kw}${round}${i}`,
+        }));
+        return {
+          code: 0,
+          data: { results: [{ title: `${kw} 第${round}批`, channel: `${kw}-${round}`, links }] },
+        };
       },
     });
     await Promise.all(["a", "b", "c", "d"].map((kw) => provider.search({ keyword: kw })));
@@ -80,7 +101,9 @@ describe("PanSouResourceProvider", () => {
         expect(url).toBe("https://pansou.example/api/search");
         expect(init).toMatchObject({
           method: "POST",
-          body: JSON.stringify({ kw: "翘楚 4K", res: "all" }),
+          // res:"all" returns the raw results list; src:"all" explicitly asks for
+          // Telegram channels + plugins so no source family is silently dropped.
+          body: JSON.stringify({ kw: "翘楚 4K", res: "all", src: "all" }),
         });
         return {
           code: 0,
@@ -531,7 +554,9 @@ describe("PanSouResourceProvider", () => {
 
     // It kept polling past the partial first slice and surfaced BOTH links.
     expect(snapshot.candidates).toHaveLength(2);
-    expect(snapshot.candidates.map((c) => c.type)).toEqual(["115", "magnet"]);
+    // Quality ordering puts the 2160p magnet above the unlabelled quick-cache
+    // 115 entry; both facts from both polls survive.
+    expect(snapshot.candidates.map((c) => c.type)).toEqual(["magnet", "115"]);
     // Stabilized at call 3 (count stopped growing) — did not burn all 5 attempts.
     expect(calls).toBe(3);
     expect(waits).toEqual([2500, 2500]);
@@ -632,4 +657,546 @@ describe("normalizeResourceType — URL shape beats the declared platform", () =
       expect(normalizeResourceType(rawType, "magnet:?xt=urn:btih:abc")).toBe("magnet");
     },
   );
+});
+
+type FakeLink = { type: string; url: string };
+type FakeSearchResult = { title: string; channel: string; links: FakeLink[] };
+
+const share = (title: string, channel: string, links: FakeLink[]): FakeSearchResult => ({
+  title,
+  channel,
+  links,
+});
+const mag = (id: string): FakeLink => ({ type: "magnet", url: `magnet:?xt=urn:btih:${id}` });
+const pan = (id: string): FakeLink => ({ type: "115", url: `https://115.com/s/${id}` });
+const roundPayload = (results: unknown[], total?: number) => ({
+  code: 0,
+  data: total === undefined ? { results } : { total, results },
+});
+
+describe("PanSouResourceProvider — polling knobs (options > env > defaults)", () => {
+  it("defaults to 6 attempts at 2000ms when neither options nor env set them", async () => {
+    expect(DEFAULT_PANSOU_MAX_SEARCH_ATTEMPTS).toBe(6);
+    expect(DEFAULT_PANSOU_SEARCH_POLL_MS).toBe(2000);
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://defaults.example",
+      // Empty env isolates this test from any ambient PANSOU_* variables.
+      env: {},
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => {
+        calls += 1;
+        return roundPayload([
+          share(`示例 第${calls}批 1080p`, `tg-${calls}`, [mag(`default-${calls}`)]),
+        ]);
+      },
+    });
+
+    const snapshot = await provider.search({ keyword: "默认" });
+
+    // Every poll brings a new fact, so only the attempt budget ends the loop.
+    expect(calls).toBe(6);
+    expect(waits).toEqual([2000, 2000, 2000, 2000, 2000]);
+    expect(snapshot.candidates).toHaveLength(6);
+  });
+
+  it("prefers explicit options over env values", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://options.example",
+      maxSearchAttempts: 2,
+      searchPollMs: 5,
+      env: { [PANSOU_MAX_SEARCH_ATTEMPTS_ENV]: "9", [PANSOU_SEARCH_POLL_MS_ENV]: "77" },
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => {
+        calls += 1;
+        return roundPayload([share(`第${calls}批 1080p`, `tg-${calls}`, [mag(`opt-${calls}`)])]);
+      },
+    });
+
+    const snapshot = await provider.search({ keyword: "选项" });
+
+    expect(calls).toBe(2);
+    expect(waits).toEqual([5]);
+    expect(snapshot.candidates).toHaveLength(2);
+  });
+
+  it("reads attempts and poll delay from env when options are omitted (padded strings accepted)", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://env.example",
+      env: { [PANSOU_MAX_SEARCH_ATTEMPTS_ENV]: " 3 ", [PANSOU_SEARCH_POLL_MS_ENV]: "33" },
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => {
+        calls += 1;
+        return roundPayload([share(`第${calls}批 1080p`, `tg-${calls}`, [mag(`env-${calls}`)])]);
+      },
+    });
+
+    await provider.search({ keyword: "环境" });
+
+    expect(calls).toBe(3);
+    expect(waits).toEqual([33, 33]);
+  });
+
+  it("ignores invalid env values and falls through invalid options to env", async () => {
+    const increasing = (state: { calls: number }) => async () => {
+      state.calls += 1;
+      return roundPayload([
+        share(`第${state.calls}批 1080p`, `tg-${state.calls}`, [mag(`inv-${state.calls}`)]),
+      ]);
+    };
+
+    // Invalid env ("0" attempts, negative poll) -> defaults.
+    const state = { calls: 0 };
+    const waits: number[] = [];
+    const invalidEnv = new PanSouResourceProvider({
+      baseURL: "https://invalid-env.example",
+      env: { [PANSOU_MAX_SEARCH_ATTEMPTS_ENV]: "0", [PANSOU_SEARCH_POLL_MS_ENV]: "-5" },
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: increasing(state),
+    });
+    await invalidEnv.search({ keyword: "无效环境" });
+    expect(state.calls).toBe(6);
+    expect(waits).toEqual([2000, 2000, 2000, 2000, 2000]);
+
+    // Non-numeric / fractional env values -> defaults too.
+    state.calls = 0;
+    waits.length = 0;
+    const nanEnv = new PanSouResourceProvider({
+      baseURL: "https://nan-env.example",
+      env: { [PANSOU_MAX_SEARCH_ATTEMPTS_ENV]: "abc", [PANSOU_SEARCH_POLL_MS_ENV]: "3.5" },
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: increasing(state),
+    });
+    await nanEnv.search({ keyword: "非数字环境" });
+    expect(state.calls).toBe(6);
+    expect(waits).toEqual([2000, 2000, 2000, 2000, 2000]);
+
+    // Invalid options (0 attempts, negative poll) fall through to valid env.
+    state.calls = 0;
+    waits.length = 0;
+    const invalidOptions = new PanSouResourceProvider({
+      baseURL: "https://invalid-options.example",
+      maxSearchAttempts: 0,
+      searchPollMs: -1,
+      env: { [PANSOU_MAX_SEARCH_ATTEMPTS_ENV]: "2", [PANSOU_SEARCH_POLL_MS_ENV]: "10" },
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: increasing(state),
+    });
+    await invalidOptions.search({ keyword: "无效选项" });
+    expect(state.calls).toBe(2);
+    expect(waits).toEqual([10]);
+  });
+
+  it("createPanSouResourceProviderFromEnv forwards the given env's polling knobs", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", async (url: string | URL | Request) => {
+      requested.push(String(url));
+      const round = requested.length;
+      return new Response(
+        JSON.stringify(
+          roundPayload([
+            share(`环境第${round}批 1080p`, `tg-${round}`, [mag(`factory-${round}`)]),
+          ]),
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    try {
+      expect(() => createPanSouResourceProviderFromEnv({})).toThrow(/PANSOU_BASE_URL/);
+      const provider = createPanSouResourceProviderFromEnv({
+        PANSOU_BASE_URL: "https://env.example/",
+        [PANSOU_MAX_SEARCH_ATTEMPTS_ENV]: "2",
+        [PANSOU_SEARCH_POLL_MS_ENV]: "0",
+      });
+      const snapshot = await provider.search({ keyword: "环境变量" });
+
+      expect(requested).toEqual(["https://env.example/api/search", "https://env.example/api/search"]);
+      expect(snapshot.candidates).toHaveLength(2);
+      expect(snapshot.keyword).toBe("环境变量");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("PanSouResourceProvider — cross-round merge and dedupe", () => {
+  it("merges the union across rounds and dedupes by normalized URL (magnet case, host case, trailing slash, fragment)", async () => {
+    const responses = [
+      roundPayload([
+        share("示例 1080p 甲", "tg-a", [
+          { type: "magnet", url: "magnet:?xt=urn:btih:AAAA" },
+          { type: "115", url: "https://115.com/s/b" },
+        ]),
+      ]),
+      roundPayload([
+        // A different post (new title+source) re-sharing URL variants of round 1:
+        // magnet case differs, plus trailing slash and a fragment on the 115 link.
+        share("示例 1080p 乙", "tg-b", [
+          { type: "magnet", url: "magnet:?xt=urn:btih:aaaa" },
+          { type: "115", url: "https://115.com/s/b/" },
+          { type: "115", url: "https://115.com/s/b/#pwd" },
+          { type: "115", url: "https://115.COM/s/b" },
+          // Genuinely new share:
+          { type: "115", url: "https://115.com/s/c" },
+        ]),
+      ]),
+      roundPayload([
+        share("示例 1080p 甲", "tg-a", [
+          { type: "magnet", url: "magnet:?xt=urn:btih:AAAA" },
+          { type: "115", url: "https://115.com/s/b" },
+        ]),
+        share("示例 1080p 乙", "tg-b", [{ type: "115", url: "https://115.com/s/b/" }]),
+        share("示例 1080p 乙", "tg-b", [{ type: "115", url: "https://115.com/s/c" }]),
+      ]),
+    ];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://merge.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 7,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "合并" });
+
+    // Stops on the third call, when a round adds nothing new.
+    expect(calls).toBe(3);
+    expect(waits).toEqual([7, 7]);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([
+      "magnet:?xt=urn:btih:AAAA",
+      "https://115.com/s/b",
+      "https://115.com/s/c",
+    ]);
+    expect(snapshot.candidates).toHaveLength(3);
+  });
+
+  it("dedupes across rounds by normalized title+source even when the URL differs, without collapsing distinct posts", async () => {
+    const responses = [
+      roundPayload([share("同一帖 1080P 中字", "TG-A", [mag("one")])]),
+      roundPayload([
+        // Same normalized title + source, new URL -> same post re-served: skipped.
+        share("同一帖 1080p 中字", "tg-a", [mag("two")]),
+        // Same title, different source -> distinct post: kept.
+        share("同一帖 1080p 中字", "tg-b", [mag("three")]),
+        // Same source, different title -> distinct post: kept.
+        share("另一帖 1080p", "tg-a", [mag("four")]),
+      ]),
+      roundPayload([
+        share("同一帖 1080p 中字", "tg-a", [mag("two")]),
+        share("同一帖 1080p 中字", "tg-b", [mag("three")]),
+        share("另一帖 1080p", "tg-a", [mag("four")]),
+        // "two" was already returned (on the skipped known post) in round 2;
+        // a later post cannot re-introduce that URL either.
+        share("后一帖 1080p", "tg-z", [mag("two")]),
+      ]),
+    ];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://title-source.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 4,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "同帖" });
+
+    expect(calls).toBe(3);
+    expect(waits).toEqual([4, 4]);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([
+      mag("one").url,
+      mag("three").url,
+      mag("four").url,
+    ]);
+  });
+
+  it("keeps multiple distinct links of one post within the same round (115 + magnet under one title/source)", async () => {
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://same-round.example",
+      env: {},
+      maxSearchAttempts: 1,
+      fetchJson: async () =>
+        roundPayload([share("合集 1080p", "tg-a", [pan("multi"), mag("multi")])]),
+    });
+
+    const snapshot = await provider.search({ keyword: "合集" });
+
+    expect(snapshot.candidates.map((c) => c.type)).toEqual(["115", "magnet"]);
+    expect(snapshot.candidates).toHaveLength(2);
+  });
+
+  it("keeps every earlier fact when a later round returns a smaller result set", async () => {
+    const full = roundPayload([share("示例 1080p", "tg-a", [mag("a"), mag("b"), mag("c")])]);
+    const shrunk = roundPayload([share("示例 1080p", "tg-a", [mag("a")])]);
+    const responses = [full, shrunk, shrunk];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://shrink.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 3,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "缩小" });
+
+    expect(calls).toBe(2);
+    expect(waits).toEqual([3]);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([
+      mag("a").url,
+      mag("b").url,
+      mag("c").url,
+    ]);
+    expect(snapshot.sourceHealth?.status).toBe("healthy");
+  });
+
+  it("merges new facts from a smaller later round and ranks the merged union by quality", async () => {
+    const responses = [
+      roundPayload([
+        share("示例 720p 甲", "tg-a", [mag("a")]),
+        share("示例 1080p 乙", "tg-b", [mag("b")]),
+      ]),
+      // Fewer results than round 1, but it carries a new (and better) release.
+      roundPayload([share("示例 4K REMUX 丙", "tg-c", [mag("c")])]),
+      roundPayload([share("示例 4K REMUX 丙", "tg-c", [mag("c")])]),
+    ];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://union.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 4,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "并集" });
+
+    expect(calls).toBe(3);
+    expect(waits).toEqual([4, 4]);
+    // The later 4K REMUX jumps ahead; the earlier 1080p/720p facts are retained.
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([
+      mag("c").url,
+      mag("b").url,
+      mag("a").url,
+    ]);
+    expect(snapshot.candidates.map((c) => c.index)).toEqual([0, 1, 2]);
+    expect(snapshot.candidates.map((c) => c.id)).toEqual(
+      [1, 2, 3].map((n) => `${snapshot.id}_candidate_${n}`),
+    );
+  });
+
+  it("keeps merge order for equal-quality candidates (earlier rounds first, input order within a round)", async () => {
+    const responses = [
+      roundPayload([share("乙 1080p", "tg-a", [mag("b")])]),
+      roundPayload([
+        share("甲 1080p", "tg-b", [mag("a")]),
+        share("丙 1080p", "tg-c", [mag("c")]),
+      ]),
+      roundPayload([
+        share("甲 1080p", "tg-b", [mag("a")]),
+        share("丙 1080p", "tg-c", [mag("c")]),
+      ]),
+    ];
+    let calls = 0;
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://ties.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 1,
+      wait: async () => {},
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "并列" });
+
+    expect(calls).toBe(3);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([
+      mag("b").url,
+      mag("a").url,
+      mag("c").url,
+    ]);
+  });
+
+  it("does not give up after an empty first round and merges facts from later rounds", async () => {
+    const responses = [
+      { code: 0, message: "success", data: { total: 0 } }, // zero-hit shape: no results key
+      roundPayload([share("示例 1080p", "tg-a", [mag("late")])]),
+      roundPayload([share("示例 1080p", "tg-a", [mag("late")])]),
+    ];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://empty-first.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 6,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "晚到" });
+
+    expect(calls).toBe(3);
+    expect(waits).toEqual([6, 6]);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([mag("late").url]);
+    expect(snapshot.sourceHealth?.status).toBe("healthy");
+  });
+
+  it("keeps polling when total claims more results than the round returned, until later rounds complete the set", async () => {
+    const p1 = share("示例 1080p 甲", "tg-a", [mag("a")]);
+    const p2 = share("示例 1080p 乙", "tg-b", [mag("b")]);
+    const responses = [roundPayload([p1], 2), roundPayload([p1, p2], 2), roundPayload([p1, p2], 2)];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://incomplete.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 11,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "补全" });
+
+    expect(calls).toBe(3);
+    expect(waits).toEqual([11, 11]);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([mag("a").url, mag("b").url]);
+  });
+
+  it("spends the remaining attempts while total stays larger than the returned results, then returns what it has", async () => {
+    const p1 = share("示例 1080p 甲", "tg-a", [mag("a")]);
+    const responses = [roundPayload([p1], 3), roundPayload([p1], 3), roundPayload([p1], 3)];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://truncated.example",
+      env: {},
+      maxSearchAttempts: 3,
+      searchPollMs: 9,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "截断" });
+
+    expect(calls).toBe(3);
+    expect(waits).toEqual([9, 9]);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([mag("a").url]);
+    expect(snapshot.sourceHealth?.status).toBe("healthy");
+  });
+
+  it("stops as soon as a round adds nothing and total no longer exceeds the returned results", async () => {
+    const p1 = share("示例 1080p 甲", "tg-a", [mag("a")]);
+    const responses = [roundPayload([p1], 1), roundPayload([p1], 1)];
+    let calls = 0;
+    const waits: number[] = [];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://complete-total.example",
+      env: {},
+      maxSearchAttempts: 5,
+      searchPollMs: 8,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+      fetchJson: async () => responses[Math.min(calls++, responses.length - 1)],
+    });
+
+    const snapshot = await provider.search({ keyword: "完整" });
+
+    expect(calls).toBe(2);
+    expect(waits).toEqual([8]);
+    expect(snapshot.candidates).toHaveLength(1);
+  });
+});
+
+describe("PanSouResourceProvider — quality ordering", () => {
+  it("orders candidates by title quality, keeps every candidate, and renumbers index/id", async () => {
+    const results = [
+      share("示例 720p 普通", "tg", [mag("720")]),
+      share("示例 4K REMUX HDR 中字 顶级", "tg", [mag("4k")]),
+      share("示例 1080p 中字", "tg", [mag("1080zh")]),
+      share("示例 枪版 1080p", "tg", [mag("cam")]),
+      share("示例 1080p", "tg", [mag("1080")]),
+      share("示例 未标注", "tg", [mag("plain")]),
+    ];
+    const provider = new PanSouResourceProvider({
+      baseURL: "https://quality.example",
+      env: {},
+      maxSearchAttempts: 1,
+      fetchJson: async () => roundPayload(results),
+    });
+
+    const snapshot = await provider.search({ keyword: "画质" });
+    const again = await provider.search({ keyword: "画质" });
+
+    // All six candidates are still present, merely reordered by quality score.
+    expect(snapshot.candidates).toHaveLength(results.length);
+    expect(snapshot.candidates.map((c) => c.providerPayload.url)).toEqual([
+      mag("4k").url,
+      mag("1080zh").url,
+      mag("1080").url,
+      mag("720").url,
+      mag("plain").url,
+      mag("cam").url,
+    ]);
+    // Indexes are contiguous and follow the sorted order; ids stay unique.
+    expect(snapshot.candidates.map((c) => c.index)).toEqual([0, 1, 2, 3, 4, 5]);
+    const ids = snapshot.candidates.map((c) => c.id);
+    expect(new Set(ids).size).toBe(results.length);
+    expect(ids).toEqual([1, 2, 3, 4, 5, 6].map((n) => `${snapshot.id}_candidate_${n}`));
+    expect(snapshot.candidates.every((c) => c.snapshotId === snapshot.id)).toBe(true);
+    // Scores are non-increasing along the emitted order.
+    const scores = snapshot.candidates.map((c) => scoreResourceTitle(c.title).score);
+    for (let i = 1; i < scores.length; i += 1) {
+      expect(scores[i]!).toBeLessThanOrEqual(scores[i - 1]!);
+    }
+    // The cam copy is sorted last, never filtered out.
+    expect(snapshot.candidates[5]?.title).toBe("示例 枪版 1080p");
+    // Same payload -> same deterministic snapshot id and ordering.
+    expect(again.id).toBe(snapshot.id);
+    expect(again.candidates.map((c) => c.providerPayload.url)).toEqual(
+      snapshot.candidates.map((c) => c.providerPayload.url),
+    );
+  });
 });

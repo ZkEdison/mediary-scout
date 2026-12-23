@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called after a configuration change. No post-install configuration is
+# managed by this package; data directories are never modified here.
+set -u
+exit 0

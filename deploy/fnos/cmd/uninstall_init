@@ -1,0 +1,5 @@
+#!/bin/bash
+# Called before uninstall (fnOS stops the app and removes its containers).
+# Deliberately does not delete any data or STRM output.
+set -u
+exit 0

@@ -1,0 +1,19 @@
+#!/bin/bash
+# Called after an upgrade. Nothing to migrate; existing data directories are
+# left untouched. `main start` re-validates the directory guards.
+#
+# An upgrade may replace the installed target; restore the Compose `.env`
+# fallback from the copy in the persistent config directory if it is gone.
+# This is best-effort only (Shell/App Center env still takes precedence).
+set -u
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_common.sh
+. "$CMD_DIR/_common.sh"
+
+if [ -n "${TRIM_PKGETC:-}" ] \
+  && [ -f "$TRIM_PKGETC/fnos-compose.env" ] \
+  && [ -d "$(dirname "$COMPOSE_FILE")" ]; then
+  cp -f -- "$TRIM_PKGETC/fnos-compose.env" "$(dirname "$COMPOSE_FILE")/.env" 2>/dev/null || true
+fi
+
+exit 0

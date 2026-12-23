@@ -93,13 +93,14 @@ export function mapTrendingResults(raw: unknown, kind: TrendingKind): TrendingCa
   return cards;
 }
 
-/** Fetch + map one feed. Any failure → [] (silent degrade; the row hides and the
- *  search page falls back to its original empty state). Never throws. */
+/** Fetch + map one feed. Any failure → [] (silent degrade; the caller falls back
+ *  to its original empty state). Never throws. Returns the full TMDB page
+ *  (20 entries for these feeds) — the 热榜 UI shows all of them, not a 12-item cut. */
 export async function getTrending(kind: TrendingKind): Promise<TrendingCard[]> {
   try {
     const accesses = await getTmdbAccesses(getAccountScopedSettings(await getCurrentAccountId()));
     const raw = await fetchTmdbList(accesses, TRENDING_KINDS[kind].path, trendingFeedQuery(kind));
-    return mapTrendingResults(raw, kind).slice(0, 12);
+    return mapTrendingResults(raw, kind);
   } catch {
     return [];
   }

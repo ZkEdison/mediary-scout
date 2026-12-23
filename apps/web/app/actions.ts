@@ -418,7 +418,25 @@ export async function untrackTitleAction(input: {
   if (result.status === "not_found") {
     return { status: "not_found", message: "该剧未在当前网盘追踪。" };
   }
-  return { status: "untracked", message: "已取消追踪（网盘文件已保留）。" };
+  // Library and STRM are one projection: removing a title from the tracked
+  // library must also remove its .strm files (not the 115 media itself).
+  let strmNote = "";
+  try {
+    const { headers } = await import("next/headers");
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const { resolveStrmPublicBaseUrl, runStrmExport } = await import("../lib/strm-export");
+    const accountId = await requireAuthenticatedAccountId();
+    const baseUrl = resolveStrmPublicBaseUrl({ requestHeaders: await headers() });
+    const sync = await runStrmExport({
+      repository: (await import("../lib/workflow-runtime")).getWorkflowRepository(),
+      accountId,
+      baseUrl,
+    });
+    strmNote = sync.ok ? " STRM 已同步移除。" : ` STRM 同步失败：${sync.message}`;
+  } catch (error) {
+    strmNote = ` STRM 同步失败：${error instanceof Error ? error.message : String(error)}`;
+  }
+  return { status: "untracked", message: `已取消追踪（网盘文件已保留）。${strmNote}` };
 }
 
 export interface PushSettingsActionResult {
@@ -1100,42 +1118,6 @@ export async function requestConnectLoginAction(email: string): Promise<ConnectL
   return await requestConnectLogin(email);
 }
 
-export interface DismissConnectNoticeResult {
-  ok: boolean;
-}
-
-/**
- * 关闭 Connect 通知横幅 —— 写 settings 表记录关闭时间。
- * 
- * demo 站禁用。
- */
-export async function dismissConnectNoticeAction(): Promise<DismissConnectNoticeResult> {
-  assertNotDemo();
-  const { getWorkflowRepository, requireAuthenticatedAccountId, UnauthenticatedAccountError } = await import("../lib/workflow-runtime");
-  const { CONNECT_NOTICE_DISMISSED_KEY } = await import("../lib/connect-notice");
-  
-  const repository = getWorkflowRepository();
-  try {
-    // Copilot 指出:未登录时 getCurrentAccountId() 返回 acct_unauthenticated,
-    // 而不是 null。若继续用它写设置,会污染哨兵账号的 account_settings。
-    const accountId = await requireAuthenticatedAccountId();
-    const now = new Date().toISOString();
-    await repository.setAccountSetting(accountId, CONNECT_NOTICE_DISMISSED_KEY, now);
-    return { ok: true };
-  } catch (e) {
-    // **只捕获 UnauthenticatedAccountError**(Copilot PR #221 suppressed #5)。
-    // catch {} 会吞掉所有异常(包括 DB 写入失败、仓库实现异常等),
-    // 把真实故障伪装成"未登录",并导致问题难以排查。
-    if (e instanceof UnauthenticatedAccountError) {
-      // 未登录 → 返回 { ok: false } 而不是抛错,
-      // 否则客户端看到的是"点了关闭没反应/500"。
-      return { ok: false };
-    }
-    // DB 写入失败、仓库实现异常等 → 继续抛出,让错误可见。
-    throw e;
-  }
-}
-
 // tagged union 而非 { ok: boolean; detail: ... }(Copilot 意见):
 // 后者允许 { ok: true, detail: "unreachable" } 这种不可能组合编译通过。
 // 判别字段 detail 与 ok 一一对应,不可能状态在类型层面就不存在。
@@ -1723,3 +1705,347 @@ export async function getVirtualEmbyBackfillStatusAction(): Promise<VirtualEmbyB
   }
 }
 
+// ── STRM 导出（替代内置虚拟 Emby）────────────────────────────────────────────
+
+export interface ExportStrmActionResult {
+  ok: boolean;
+  message: string;
+  summary?: import("../lib/strm-export").StrmExportSummary;
+}
+
+/**
+ * 生成/更新 STRM + 本地字幕导出（仅站主）。
+ *
+ * 播放地址优先取 `MEDIA_TRACK_PUBLIC_BASE_URL`，否则取当前请求的公开 origin
+ * （x-forwarded-host/proto 或 Host）——飞牛 NAS 上播放器访问的地址与浏览器可能不同，
+ * 必要时请配置该环境变量。输出目录为容器内路径（`MEDIA_TRACK_STRM_DIR` 或
+ * `<MEDIA_TRACK_DATA_DIR>/strm`），由 docker-compose 挂载给飞牛影视读取。
+ */
+export async function exportStrmAction(): Promise<ExportStrmActionResult> {
+  assertNotDemo();
+  try {
+    const { resolveCurrentIsOwner } = await import("../lib/settings-attention-server");
+    if (!(await resolveCurrentIsOwner())) {
+      return { ok: false, message: "只有站主可以生成 STRM 导出。" };
+    }
+    const { headers } = await import("next/headers");
+    const { getWorkflowRepository, requireAuthenticatedAccountId } = await import(
+      "../lib/workflow-runtime"
+    );
+    const { resolveStrmPublicBaseUrl, runStrmExport } = await import("../lib/strm-export");
+    const accountId = await requireAuthenticatedAccountId();
+    const baseUrl = resolveStrmPublicBaseUrl({ requestHeaders: await headers() });
+    const result = await runStrmExport({
+      repository: getWorkflowRepository(),
+      accountId,
+      baseUrl,
+    });
+    if (result.ok) revalidatePath("/settings");
+    return result;
+  } catch (error) {
+    return { ok: false, message: `生成失败：${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+export interface RegenerateStrmTokenResult {
+  ok: boolean;
+  token?: string;
+  message?: string;
+}
+
+/** 重置当前账号的 STRM 访问 Token（立即作废旧 STRM 文件里的播放地址，需重新生成）。 */
+export async function regenerateStrmTokenAction(): Promise<RegenerateStrmTokenResult> {
+  assertNotDemo();
+  try {
+    const { resolveCurrentIsOwner } = await import("../lib/settings-attention-server");
+    if (!(await resolveCurrentIsOwner())) {
+      return { ok: false, message: "只有站主可以重置 STRM Token。" };
+    }
+    const { regenerateStrmAccessToken } = await import("@media-track/workflow");
+    const { getWorkflowRepository, requireAuthenticatedAccountId } = await import(
+      "../lib/workflow-runtime"
+    );
+    const accountId = await requireAuthenticatedAccountId();
+    const token = await regenerateStrmAccessToken(getWorkflowRepository(), accountId);
+    revalidatePath("/settings");
+    return { ok: true, token };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+// ── 115 全量文件索引：立即同步 ────────────────────────────────────────────────
+
+export interface RunDriveIndexNowActionResult {
+  ok: boolean;
+  message: string;
+  action?: import("../lib/drive-index-sync").DriveIndexForceAction | "mixed";
+  started?: number;
+  resumed?: number;
+  alreadyRunning?: number;
+  waitingBackoff?: number;
+  backoffUntil?: string | null;
+}
+
+/**
+ * 「立即同步」115 文件索引（仅站主）。调度器是后台 worker 的 fire-and-forget async
+ * loop：这里只做 DB 层的决策/创建（已完成→新建一轮；未完成→续扫；退避中→等待，
+ * 不绕过 115 限频），然后 kick 后台循环并立即返回，不等待小时级扫描完成。
+ */
+export async function runDriveIndexNowAction(): Promise<RunDriveIndexNowActionResult> {
+  assertNotDemo();
+  try {
+    const { resolveCurrentIsOwner } = await import("../lib/settings-attention-server");
+    if (!(await resolveCurrentIsOwner())) {
+      return { ok: false, message: "只有站主可以立即同步 115 文件索引。" };
+    }
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    await requireAuthenticatedAccountId();
+    const { requestDriveIndexSyncNow } = await import("../lib/drive-index-sync");
+    const result = await requestDriveIndexSyncNow();
+    revalidatePath("/settings");
+    const waiting = result.results.find((entry) => entry.action === "waiting_backoff");
+    return {
+      ok: result.ok,
+      message: result.message,
+      action: result.action,
+      started: result.started,
+      resumed: result.resumed,
+      alreadyRunning: result.alreadyRunning,
+      waitingBackoff: result.waitingBackoff,
+      backoffUntil: waiting?.backoffUntil ?? null,
+    };
+  } catch (error) {
+    return { ok: false, message: `立即同步失败：${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Aliyun Drive source (QR login + read-only connection test)
+// ---------------------------------------------------------------------------
+
+export interface StartAliyunQrResult {
+  ok: boolean;
+  message?: string;
+  qrDataUrl?: string;
+  expiresAt?: number;
+}
+
+export async function startAliyunQrLoginAction(): Promise<StartAliyunQrResult> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const { startAliyunQrLogin } = await import("../lib/aliyun-source");
+    const accountId = await requireAuthenticatedAccountId();
+    const session = await startAliyunQrLogin(accountId);
+    const QRCode = (await import("qrcode")).default;
+    const qrDataUrl = await QRCode.toDataURL(session.codeContent, { width: 260, margin: 1 });
+    return { ok: true, qrDataUrl, expiresAt: session.expiresAt };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function pollAliyunQrLoginAction(): Promise<
+  import("../lib/aliyun-source").AliyunQrPoll
+> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const { pollAliyunQrLoginForAccount } = await import("../lib/aliyun-source");
+    const accountId = await requireAuthenticatedAccountId();
+    const result = await pollAliyunQrLoginForAccount(accountId);
+    if (result.status === "connected") revalidatePath("/settings");
+    return result;
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function testAliyunSourceAction(): Promise<
+  import("../lib/aliyun-source").AliyunSourceTestResult
+> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const { testAliyunSource } = await import("../lib/aliyun-source");
+    return await testAliyunSource(await requireAuthenticatedAccountId());
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function disconnectAliyunSourceAction(): Promise<{ ok: boolean; message: string }> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const { disconnectAliyunSource } = await import("../lib/aliyun-source");
+    await disconnectAliyunSource(await requireAuthenticatedAccountId());
+    revalidatePath("/settings");
+    return { ok: true, message: "已断开阿里云盘来源。" };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Share-link import: analyze → confirm → 115 rapid upload → STRM
+// ---------------------------------------------------------------------------
+
+export interface AnalyzeShareLinkResult {
+  ok: boolean;
+  message?: string;
+  analysis?: import("../lib/share-import").ShareAnalysis;
+}
+
+export async function analyzeShareLinkAction(url: string, password = ""): Promise<AnalyzeShareLinkResult> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const accountId = await requireAuthenticatedAccountId();
+    const { analyzeShareLink } = await import("../lib/share-import");
+    const analysis = await analyzeShareLink(url, accountId, password);
+    return { ok: true, analysis };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export interface StartShareImportResult {
+  ok: boolean;
+  message?: string;
+  job?: import("../lib/share-import").ShareImportJob;
+}
+
+export async function startShareImportAction(
+  input: import("../lib/share-import").StartShareImportInput,
+): Promise<StartShareImportResult> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const accountId = await requireAuthenticatedAccountId();
+    const { headers } = await import("next/headers");
+    const { resolveStrmPublicBaseUrl } = await import("../lib/strm-export");
+    const baseUrl = resolveStrmPublicBaseUrl({ requestHeaders: await headers() });
+    const { startShareImport } = await import("../lib/share-import");
+    const job = startShareImport(accountId, { ...input, baseUrl });
+    return { ok: true, job };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function getShareImportJobAction(
+  jobId: string,
+): Promise<import("../lib/share-import").ShareImportJob | null> {
+  assertNotDemo();
+  const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+  const accountId = await requireAuthenticatedAccountId();
+  const { getShareImportJob } = await import("../lib/share-import");
+  return getShareImportJob(accountId, jobId);
+}
+
+export async function getLatestShareImportJobAction(): Promise<
+  import("../lib/share-import").ShareImportJob | null
+> {
+  assertNotDemo();
+  const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+  const accountId = await requireAuthenticatedAccountId();
+  const { getLatestShareImportJob } = await import("../lib/share-import");
+  return getLatestShareImportJob(accountId);
+}
+
+export async function backfillShareLibraryAction(): Promise<
+  import("../lib/share-import-library").BackfillShareLibraryResult
+> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId, getWorkflowRepository } = await import("../lib/workflow-runtime");
+    const accountId = await requireAuthenticatedAccountId();
+    const { backfillShareLibraryFrom115 } = await import("../lib/share-import-library");
+    const result = await backfillShareLibraryFrom115(accountId);
+    if (result.ok) {
+      try {
+        const { headers } = await import("next/headers");
+        const { resolveStrmPublicBaseUrl, runStrmExport } = await import("../lib/strm-export");
+        const baseUrl = resolveStrmPublicBaseUrl({ requestHeaders: await headers() });
+        const sync = await runStrmExport({ repository: getWorkflowRepository(), accountId, baseUrl });
+        result.message += sync.ok ? "；STRM 已同步" : `；STRM 同步失败：${sync.message}`;
+      } catch (error) {
+        result.message += `；STRM 同步失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    revalidatePath("/");
+    revalidatePath("/import");
+    return result;
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      added: [],
+      skipped: [],
+      failed: [],
+    };
+  }
+}
+
+export async function previewLibraryNamingAction(): Promise<
+  import("../lib/library-normalize").NormalizeLibraryResult
+> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId } = await import("../lib/workflow-runtime");
+    const accountId = await requireAuthenticatedAccountId();
+    const { normalizeLibraryNaming } = await import("../lib/library-normalize");
+    const result = await normalizeLibraryNaming(accountId, { apply: false });
+    return result;
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      titles: 0,
+      renames: 0,
+      subtitlesLanded: 0,
+      skippedTitles: [],
+      errors: [],
+      plan: [],
+    };
+  }
+}
+
+export async function applyLibraryNamingAction(): Promise<
+  import("../lib/library-normalize").NormalizeLibraryResult
+> {
+  assertNotDemo();
+  try {
+    const { requireAuthenticatedAccountId, getWorkflowRepository } = await import("../lib/workflow-runtime");
+    const accountId = await requireAuthenticatedAccountId();
+    const { normalizeLibraryNaming } = await import("../lib/library-normalize");
+    const result = await normalizeLibraryNaming(accountId, { apply: true });
+    if (result.ok) {
+      try {
+        const { headers } = await import("next/headers");
+        const { resolveStrmPublicBaseUrl, runStrmExport } = await import("../lib/strm-export");
+        const baseUrl = resolveStrmPublicBaseUrl({ requestHeaders: await headers() });
+        const sync = await runStrmExport({ repository: getWorkflowRepository(), accountId, baseUrl });
+        result.message += sync.ok ? `；${sync.message}` : `；STRM 同步失败：${sync.message}`;
+      } catch (error) {
+        result.message += `；STRM 同步失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+    revalidatePath("/");
+    revalidatePath("/import");
+    return result;
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+      titles: 0,
+      renames: 0,
+      subtitlesLanded: 0,
+      skippedTitles: [],
+      errors: [],
+      plan: [],
+    };
+  }
+}

@@ -37,6 +37,48 @@ describe("getSearchRecipe — post-deep-research recipe", () => {
   });
 });
 
+describe("bare-title fallback law (official aliases only when raw recall is insufficient)", () => {
+  it("appends the fallback after the five existing laws on every profile and keeps them intact", () => {
+    for (const profile of SEARCH_PROFILES) {
+      const r = getSearchRecipe(profile);
+      const fallbackIndex = r.indexOf("⑥");
+      expect(fallbackIndex, profile).toBeGreaterThan(-1);
+      // All five pre-existing laws are still present and ordered before the new one.
+      for (const marker of ["①", "②", "③", "④", "⑤"]) {
+        const index = r.indexOf(marker);
+        expect(index, `${profile} ${marker}`).toBeGreaterThan(-1);
+        expect(index, `${profile} ${marker}`).toBeLessThan(fallbackIndex);
+      }
+      // Existing iron laws survive untouched.
+      expect(r).toContain("raw 裸标题召回最全");
+      expect(r).toContain("画质/字幕/年份词不进搜索词");
+      expect(r).toContain("子类型词永不进搜索词");
+    }
+  });
+
+  it("only falls back when bare-title recall is still short, and still forbids quality tokens", () => {
+    for (const profile of SEARCH_PROFILES) {
+      const r = getSearchRecipe(profile);
+      const fallback = r.slice(r.indexOf("⑥"));
+      expect(fallback, profile).toContain("裸标题召回不足才兜底");
+      expect(fallback, profile).toMatch(/仍召回不足|全 0/);
+      expect(fallback, profile).toMatch(/官方别名|官方英文名|罗马音|繁体译名/);
+      // The fallback changes only the NAME; quality/subtitle/year words stay out.
+      expect(fallback, profile).toContain("仍不拼画质/字幕/年份词");
+      expect(fallback, profile).not.toMatch(/加 ?(4K|1080P|中字|年份)/);
+    }
+  });
+
+  it("defers to profile-specific prohibitions (e.g. cn-tv still forbids bare English)", () => {
+    const cnTv = getSearchRecipe("cn-tv");
+    const fallback = cnTv.slice(cnTv.indexOf("⑥"));
+    expect(fallback).toContain("国产剧裸英文不要用");
+    // The original cn-tv prohibition is not overwritten by the fallback.
+    expect(cnTv).toContain("裸英文(撞海量英美剧)");
+    expect(cnTv).toMatch(/首搜【裸中文名】/);
+  });
+});
+
 describe("searchProfile", () => {
   it("maps any movie to the single movie profile, regardless of origin", () => {
     expect(searchProfile({ type: "movie", originCountries: ["CN"] })).toBe("movie");

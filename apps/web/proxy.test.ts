@@ -5,14 +5,17 @@ import type { NextRequest } from "next/server";
 /**
  * proxy 门禁判定的全组合覆盖。
  *
- * 这是「远程要登录、局域网免登录」的 Edge 侧实现，也是 Emby/Jellyfin 出事故的
- * 同一类判定。它只做 UX 层的重定向（权威判定在服务端 getCurrentAccountId()），
- * 但判错方向仍有代价：
+ * 这是「远程要登录、局域网免登录」的 Edge 侧实现。它只做 UX 层的重定向（权威判定在
+ * 服务端 getCurrentAccountId()），但判错方向仍有代价：
  *  - 远程 + 无 session 却放行 → 用户看到空数据页而不是登录页（体验坏）
  *  - 局域网被误判成需登录 → 本地用户凭空多一道门（回归）
  *
  * 现行规则只有两个输入：是否 (多用户 || 远程)，以及有没有 session。
  * proxy 不再读 `mt_auth_required`，「有没有设过密码」不参与任何门禁判定。
+ *
+ * 内置虚拟 Emby 已下线：`/emby`、`/mediabrowser`、`/jellyfin` 以及 Emby/Jellyfin 根
+ * 路径 API 段不再被重写或豁免门禁，全部按普通页面处理（远程要登录，最终 404）。
+ * 新增的 `/api/strm/` 播放端点由 STRM token 自守，因此列在 handler-guarded 前缀里。
  */
 
 // 本套件断言的是单用户行为。必须显式关掉多用户开关：若被 runner 设置或从
@@ -31,7 +34,6 @@ afterAll(() => {
 
 const makeRequest = (opts: {
   path?: string;
-  rawUrlPath?: string;
   cf?: boolean;
   staleAuthCookie?: boolean;
   session?: boolean;
@@ -47,15 +49,14 @@ const makeRequest = (opts: {
   if (opts.staleAuthCookie)
     cookies.set("mt_auth_required", { name: "mt_auth_required", value: "1" });
   if (opts.session) cookies.set("mt_session", { name: "mt_session", value: "sess.sig" });
-  const url = new URL(`http://localhost:3000${opts.path ?? "/"}`);
-  // Preserve raw pathname (before WHATWG URL dot-segment normalization) when testing traversal paths.
-  const rawPath = (opts.path ?? "/").split("?")[0] ?? "/";
+  const path = opts.path ?? "/";
+  const url = new URL(`http://localhost:3000${path}`);
   return {
-    url: `http://localhost:3000${opts.rawUrlPath ?? opts.path ?? "/"}`,
+    url: `http://localhost:3000${path}`,
     headers,
     cookies: { get: (name: string) => cookies.get(name) },
     nextUrl: {
-      pathname: rawPath,
+      pathname: path.split("?")[0] ?? "/",
       clone: () => new URL(url.toString()),
       search: url.search,
     },
@@ -72,6 +73,27 @@ const rewriteTarget = (req: NextRequest): string | null => {
   const res = proxy(req);
   return res.headers.get("x-middleware-rewrite");
 };
+
+/** 旧 Virtual Emby 入口（带前缀与根路径别名）——现在都必须走普通门禁且不再被重写。 */
+const RETIRED_EMBY_PATHS = [
+  "/emby",
+  "/emby/System/Info/Public",
+  "/emby/Users/AuthenticateByName",
+  "/emby/Videos/mov_550/stream",
+  "/System/Info/Public",
+  "/system/ping",
+  "/Users/AuthenticateByName",
+  "/Users",
+  "/Items?ParentId=lib_movies&Limit=20",
+  "/Shows/tv_1399/Episodes?Season=1",
+  "/Videos/mov_550/stream?Static=true",
+  "/Library/MediaFolders",
+  "/Search/Hints?SearchTerm=dune",
+  "/Genres",
+  "/mediabrowser/System/Info/Public",
+  "/jellyfin/System/Info/Public",
+  "/EMBY/System/Info/Public",
+];
 
 describe("proxy gate — single-user mode (multi-user off)", () => {
   it("局域网（无 CF 头）→ 直通，零摩擦（任何 cookie 状态下都一样）", () => {
@@ -114,93 +136,31 @@ describe("proxy gate — single-user mode (multi-user off)", () => {
       "/api/health",
       "/api/workflows/run",
       "/api/agent/step",
-      "/emby",
-      "/emby/System/Info/Public",
-      "/emby/Users/AuthenticateByName",
-      "/emby/Videos/mov_550/stream",
+      "/api/update/busy",
+      "/api/update/hold",
+      // STRM 播放端点：播放器不带 session cookie，由路由自己校验 token（无效 → 401）。
+      "/api/strm/stream/cs_115/f_1?token=abc",
     ]) {
       expect(redirectsToLogin(makeRequest({ cf: true, path }))).toBe(false);
     }
-    // Path boundary check: /emby-unrelated must still be gated.
-    expect(redirectsToLogin(makeRequest({ cf: true, path: "/emby-other" }))).toBe(true);
+    // Path boundary check: similar-looking non-guarded paths must still be gated.
+    for (const path of ["/api/strm-other", "/api/subtitles", "/api/strm"]) {
+      expect(redirectsToLogin(makeRequest({ cf: true, path }))).toBe(true);
+    }
   });
 
-  it("无 /emby 前缀的标准 Emby/Jellyfin 根路径（网易爆米花等）在局域网与远程均内部重写到 /emby/... 且保留查询参数", () => {
-    const cases: Array<[string, string]> = [
-      ["/System/Info/Public", "http://localhost:3000/emby/System/Info/Public"],
-      ["/system/ping", "http://localhost:3000/emby/system/ping"],
-      ["/Users/AuthenticateByName", "http://localhost:3000/emby/Users/AuthenticateByName"],
-      ["/Users/u1/Views?IncludeExternalContent=false", "http://localhost:3000/emby/Users/u1/Views?IncludeExternalContent=false"],
-      ["/Users", "http://localhost:3000/emby/Users"],
-      ["/Items?ParentId=lib_movies&Limit=20", "http://localhost:3000/emby/Items?ParentId=lib_movies&Limit=20"],
-      ["/Items/mov_550/PlaybackInfo", "http://localhost:3000/emby/Items/mov_550/PlaybackInfo"],
-      ["/Items/mov_550/Images/Primary?tag=abc", "http://localhost:3000/emby/Items/mov_550/Images/Primary?tag=abc"],
-      ["/Shows/tv_1399/Episodes?Season=1", "http://localhost:3000/emby/Shows/tv_1399/Episodes?Season=1"],
-      ["/Videos/mov_550/stream?Static=true&api_key=pt_1", "http://localhost:3000/emby/Videos/mov_550/stream?Static=true&api_key=pt_1"],
-      ["/Sessions/Capabilities/Full", "http://localhost:3000/emby/Sessions/Capabilities/Full"],
-      ["/Library/MediaFolders", "http://localhost:3000/emby/Library/MediaFolders"],
-      ["/DisplayPreferences/usersettings?client=emby", "http://localhost:3000/emby/DisplayPreferences/usersettings?client=emby"],
-      ["/Search/Hints?SearchTerm=dune", "http://localhost:3000/emby/Search/Hints?SearchTerm=dune"],
-      ["/Branding/Configuration", "http://localhost:3000/emby/Branding/Configuration"],
-      ["/Movies/Recommendations", "http://localhost:3000/emby/Movies/Recommendations"],
-      ["/Genres", "http://localhost:3000/emby/Genres"],
-      ["/mediabrowser/System/Info/Public", "http://localhost:3000/emby/System/Info/Public"],
-      ["/jellyfin/System/Info/Public", "http://localhost:3000/emby/System/Info/Public"],
-      ["/EMBY/System/Info/Public", "http://localhost:3000/emby/System/Info/Public"],
-    ];
-    for (const [input, expected] of cases) {
-      // LAN (no CF header) must rewrite so local players don't hit Next.js 404.
-      expect(rewriteTarget(makeRequest({ path: input }))).toBe(expected);
-      // Remote (CF header, no session) must rewrite instead of redirecting to /login.
-      expect(rewriteTarget(makeRequest({ cf: true, path: input }))).toBe(expected);
-      expect(redirectsToLogin(makeRequest({ cf: true, path: input }))).toBe(false);
+  it("已下线的 Emby 入口不再被内部重写，远程无 session 时按普通页面重定向到 /login", () => {
+    for (const path of RETIRED_EMBY_PATHS) {
+      // LAN: no rewrite to /emby/... anymore — the request falls through to Next (404).
+      expect(rewriteTarget(makeRequest({ path }))).toBeNull();
+      expect(redirectsToLogin(makeRequest({ path }))).toBe(false);
+      // Remote without a session: treated like any other page → /login.
+      expect(rewriteTarget(makeRequest({ cf: true, path }))).toBeNull();
+      expect(redirectsToLogin(makeRequest({ cf: true, path }))).toBe(true);
+      // Remote with a session: passes through to Next (404), never rewritten.
+      expect(rewriteTarget(makeRequest({ cf: true, session: true, path }))).toBeNull();
+      expect(redirectsToLogin(makeRequest({ cf: true, session: true, path }))).toBe(false);
     }
-
-    // Strict boundaries: Next.js app routes & subpath-only bare segments stay gated on remote!
-    for (const nonEmbyPath of [
-      "/",
-      "/settings",
-      "/show/550",
-      "/system",
-      "/system/",
-      "/shows",
-      "/videos",
-      "/search",
-      "/movies",
-      "/users-other",
-      "/items-other",
-    ]) {
-      expect(rewriteTarget(makeRequest({ cf: true, path: nonEmbyPath }))).toBeNull();
-      expect(redirectsToLogin(makeRequest({ cf: true, path: nonEmbyPath }))).toBe(true);
-    }
-
-    // Security: path-traversal / single- or double-encoded dot-segment attempts NEVER escape /emby or bypass auth.
-    for (const traversal of [
-      "/Users/../../settings",
-      "/Users/%2e%2e/%2e%2e/settings",
-      "/Users/%252e%252e/%252e%252e/settings",
-      "/emby/../settings",
-      "/emby/%2e%2e/settings",
-      "/System/..%2f..%2fsettings",
-      "/System/Info\\..\\settings",
-    ]) {
-      expect(rewriteTarget(makeRequest({ cf: true, path: traversal }))).toBeNull();
-      expect(redirectsToLogin(makeRequest({ cf: true, path: traversal }))).toBe(true);
-    }
-    // Even if Next.js already normalized nextUrl.pathname while raw request.url kept dot-segments,
-    // remote unauthenticated requests still hit the normal /login gate (never rewritten).
-    expect(
-      rewriteTarget(makeRequest({ cf: true, path: "/settings", rawUrlPath: "/Users/../../settings" })),
-    ).toBeNull();
-    expect(
-      redirectsToLogin(makeRequest({ cf: true, path: "/settings", rawUrlPath: "/Users/../../settings" })),
-    ).toBe(true);
-    expect(
-      rewriteTarget(makeRequest({ cf: true, path: "/emby/settings", rawUrlPath: "/emby/Users/../../settings" })),
-    ).toBeNull();
-    expect(
-      redirectsToLogin(makeRequest({ cf: true, path: "/emby/settings", rawUrlPath: "/emby/Users/../../settings" })),
-    ).toBe(true);
   });
 });
 
@@ -212,10 +172,9 @@ describe("proxy gate — multi-user mode", () => {
       expect(redirectsToLogin(makeRequest({ cf: true }))).toBe(true);
       expect(redirectsToLogin(makeRequest({ staleAuthCookie: true }))).toBe(true);
       expect(redirectsToLogin(makeRequest({ session: true }))).toBe(false);
-      // Root Emby routes rewrite in multi-user mode too (route handler enforces Emby token auth).
-      expect(rewriteTarget(makeRequest({ path: "/System/Info/Public" }))).toBe(
-        "http://localhost:3000/emby/System/Info/Public",
-      );
+      // Former root Emby routes are no longer rewritten or exempted.
+      expect(rewriteTarget(makeRequest({ path: "/System/Info/Public" }))).toBeNull();
+      expect(redirectsToLogin(makeRequest({ path: "/System/Info/Public" }))).toBe(true);
     } finally {
       delete process.env.MEDIA_TRACK_MULTI_USER;
     }
@@ -227,6 +186,15 @@ describe("proxy gate — multi-user mode", () => {
       expect(redirectsToLogin(makeRequest({ path: "/api/update/busy" }))).toBe(false);
       expect(redirectsToLogin(makeRequest({ path: "/api/update/hold" }))).toBe(false);
       expect(redirectsToLogin(makeRequest({ path: "/api/update/status" }))).toBe(true);
+    } finally {
+      delete process.env.MEDIA_TRACK_MULTI_USER;
+    }
+  });
+
+  it("多用户、无 session：STRM 播放端点仍放行给路由自守", () => {
+    process.env.MEDIA_TRACK_MULTI_USER = "1";
+    try {
+      expect(redirectsToLogin(makeRequest({ path: "/api/strm/stream/cs_115/f_1?token=abc" }))).toBe(false);
     } finally {
       delete process.env.MEDIA_TRACK_MULTI_USER;
     }

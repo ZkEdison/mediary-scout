@@ -17,8 +17,9 @@ type Brand = "pan115" | "quark" | "uc" | "guangya" | "tianyi" | "pan123";
 
 /** 品牌图库瓦片的静态元数据:图标走 /brands/<key>.svg(workspace-switcher 同款资产),
  *  authNote 把认证方式前置到选择时刻(选之前就知道要扫码还是粘贴)。加新品牌:此表加一行 + Brand 联合 + 下方连接区分支 + /brands svg(完整触点见加品牌清单)。 */
-const BRAND_TILES: Array<{ key: Brand; label: string; authNote: string }> = [
-  { key: "pan115", label: "115网盘", authNote: "扫码登录" },
+const BRAND_TILES: Array<{ key: Brand; label: string; authNote: string; recommended?: boolean }> = [
+  // 巡影对 115 的支持最完整（转存、秒传、直链、STRM 导出都以 115 为主力盘）。
+  { key: "pan115", label: "115网盘", authNote: "扫码登录", recommended: true },
   { key: "quark", label: "夸克网盘", authNote: "扫码 / 粘 cookie" },
   { key: "uc", label: "UC网盘", authNote: "扫码 / 粘 cookie" },
   { key: "guangya", label: "光鸭云盘", authNote: "扫码 / 粘 token" },
@@ -51,6 +52,15 @@ export function AddDriveBrandTabs({ defaultBrand = "pan115" }: { defaultBrand?: 
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img className="brand-tile-icon" src={`/brands/${tile.key}.svg`} alt="" width={32} height={32} />
             <span className="brand-tile-label">{tile.label}</span>
+            {tile.recommended ? (
+              <span
+                className="brand-tile-recommended"
+                title="转存、秒传、STRM 导出优先适配"
+                style={{ fontSize: 11, color: "#0a7a4b", fontWeight: 600 }}
+              >
+                主力推荐
+              </span>
+            ) : null}
             <span className="brand-tile-note">{tile.authNote}</span>
           </button>
         ))}

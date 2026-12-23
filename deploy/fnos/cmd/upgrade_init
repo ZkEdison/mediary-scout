@@ -1,0 +1,6 @@
+#!/bin/bash
+# Called before an upgrade. Data lives in the FPK runtime directory (or the
+# user's explicit directories), not in the installed target, so nothing is
+# migrated or removed here.
+set -u
+exit 0

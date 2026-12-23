@@ -1,0 +1,47 @@
+#!/bin/bash
+# Called after the application files are installed. Perform the authoritative
+# config validation and create the two host directories used as bind mounts.
+# Data / STRM live outside the installed target, so upgrades keep them.
+set -u
+
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_common.sh
+. "$CMD_DIR/_common.sh"
+
+if ! validate_runtime; then
+  exit 1
+fi
+
+if [ ! -f "$COMPOSE_FILE" ]; then
+  fail_msg "安装文件不完整：找不到 ${COMPOSE_FILE}。请重新安装本测试包。"
+  exit 1
+fi
+
+# Bind-mount sources must exist as directories. Docker would create missing
+# host paths as root, but creating them here surfaces permission/path errors at
+# install time with a clear message instead of failing later at container start.
+if ! mkdir -p -- "$DATA_DIR" "$STRM_DIR"; then
+  fail_msg "无法创建数据目录或 STRM 目录：data=${DATA_DIR} strm=${STRM_DIR}。请确认这两个路径位于 /volN 下、父目录存在且可写，或留空改用 FPK 默认目录。"
+  exit 1
+fi
+
+if [ ! -d "$DATA_DIR" ] || [ ! -d "$STRM_DIR" ]; then
+  fail_msg "数据目录或 STRM 目录不是目录：data=${DATA_DIR} strm=${STRM_DIR}。"
+  exit 1
+fi
+
+# Persist the effective Compose inputs in two places (best effort):
+#   - target/docker/.env: auto-loaded by Compose as a fallback when App Center
+#     does not re-inject wizard variables on a later start;
+#   - $TRIM_PKGETC/fnos-compose.env: copy that upgrade_callback can restore if
+#     an upgrade replaces target files.
+# Failure here is not fatal: App Center normally injects the same values.
+if ! write_compose_env_to "$(dirname "$COMPOSE_FILE")/.env"; then
+  printf '%s\n' '提示：无法写入 target/docker/.env（不影响安装；Compose 仍优先使用 App Center 注入的向导变量）。' >&2
+fi
+if [ -n "${TRIM_PKGETC:-}" ]; then
+  mkdir -p -- "$TRIM_PKGETC" 2>/dev/null || true
+  write_compose_env_to "$TRIM_PKGETC/fnos-compose.env" || true
+fi
+
+exit 0

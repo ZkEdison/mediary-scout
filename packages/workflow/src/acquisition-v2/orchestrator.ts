@@ -33,7 +33,7 @@ import {
   multiDriveSeasonHandle,
 } from "./multi-drive-storage.js";
 import { budgetSoftThreshold } from "./agent-loop-guards.js";
-import { TaskSandbox } from "./sandbox.js";
+import { TaskSandbox, type ReplacedOldFilesCleanup } from "./sandbox.js";
 import { JANITOR_LIST_DEPTH } from "../staging-depth.js";
 import { AssrtSubtitleProvider, type AssrtProviderPort } from "../subtitle-provider.js";
 import type { LocalSubtitleLandingPort } from "../local-subtitles.js";
@@ -223,8 +223,15 @@ export interface RunAcquisitionV2Result extends AcquisitionAgentResult {
      *  link is recorded but not here. linkKey: the link it was rejected by too — of the transfer
      *  that landed the file, else the episode's recorded source (null = none known). */
     rejected: Array<{ episode: string; label: string; sizeBytes: number | null; linkKey: string | null; reason: string }>;
-    /** Paths (relative to the library dir) of the rejected files, still in place. */
+    /** Paths (relative to the library dir) of the rejected files still in place after
+     *  this run (old copies deleted by the 115 cleanup are excluded; see
+     *  oldFilesCleanup). */
     oldFiles: string[];
+    /** 115-only automatic cleanup of replaced episodes' OLD copies: what was deleted,
+     *  what failed (those old copies remain) and what was deliberately kept. Present
+     *  only when a cleanup was attempted. Files listed in `deleted` are excluded from
+     *  `oldFiles` above (they are no longer in the library). */
+    oldFilesCleanup?: ReplacedOldFilesCleanup;
     /** Whether the agent identified an episode in this run (a successful
      *  rejectCurrentSource, a no-file declaration included). False with a TV message
      *  without tags = no episode came out of its words (see UserMessageReply.unidentified). */
@@ -274,6 +281,16 @@ export function hasTransferAttemptedOnThrow(error: unknown): boolean {
     return false;
   }
   return (error as Record<symbol, unknown>)[TRANSFER_ATTEMPTED_ON_THROW] === true;
+}
+
+/** Whether the 115-only cleanup of replaced episodes' old files is enabled for a run.
+ *  The run's drive brand must be pan115; in unified multi-drive mode every drive in
+ *  the active set must also be pan115, because the switch is all-or-nothing for the
+ *  run and must never delete an old copy on another brand's drive. */
+export function replacesOldFilesCleanupEnabled(
+  request: { storageProvider?: string; drives?: ReadonlyArray<{ provider: string }> },
+): boolean {
+  return request.storageProvider === "pan115" && (request.drives ?? []).every((drive) => drive.provider === "pan115");
 }
 
 export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promise<RunAcquisitionV2Result> {
@@ -339,6 +356,8 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
   const replaceRejected: NonNullable<RunAcquisitionV2Result["replacement"]>["rejected"] = [];
   const newlyRejected: NonNullable<RunAcquisitionV2Result["replacement"]>["rejected"] = [];
   const oldFiles = new Set<string>();
+  /** Rejected file id → the path shown in `oldFiles` (for excluding 115-cleaned ones). */
+  const oldFilePathById = new Map<string, string>();
   let rejectedPersistFailed = false;
   // Concurrent callers share one in-flight read (the sandbox re-checks every cached
   // candidate at once after a rejection); nothing is cached past that read.
@@ -383,6 +402,9 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
           now: memoryNow,
         }
       : undefined;
+  // 115-only replace cleanup (single-drive pan115 or an all-pan115 drive set; a
+  // mixed-drive run or any other brand stays off).
+  const replaceOldFilesCleanup = replacesOldFilesCleanupEnabled(request);
   const sandbox = new TaskSandbox({
     provider,
     storage,
@@ -411,6 +433,10 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
     ...(request.localSubtitlePort ? { localSubtitlePort: request.localSubtitlePort } : {}),
     ...(memoryBinding ? { memory: memoryBinding } : {}),
     ...(protectExisting ? { protectExistingFiles: true } : {}),
+    // 115 only: after reportReplacement records an episode "replaced" (the new files
+    // verified in its own target dir), remove that episode's rejected OLD copies.
+    // Every other drive keeps the old copies exactly as before (default false).
+    ...(replaceOldFilesCleanup ? { deleteReplacedOldFiles: true } : {}),
     ...(request.stagingRecovery ? { stagingListDepth: JANITOR_LIST_DEPTH } : {}),
     ...(rejectedSource
       ? {
@@ -521,7 +547,10 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
                 note(r);
                 fresh.push(r);
               }
-              for (const i of items) oldFiles.add(i.path);
+              for (const i of items) {
+                oldFiles.add(i.path);
+                oldFilePathById.set(i.fileId, i.path);
+              }
               if (fresh.length === 0) return;
               replaceRejected.push(...fresh);
               newlyRejected.push(...newCopies);
@@ -840,6 +869,16 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
         ? `已完成:obtained=${result.coverage.obtained.join(",") || "-"}(finish 终结即停)`
         : result.text),
   });
+  // 115-only cleanup result (set only when reportReplacement actually attempted one):
+  // old copies storage confirmed deleted are no longer "still in place", so keep them
+  // out of `oldFiles` (the user-facing reply reads that list). Failed/kept old files
+  // stay listed there and in `oldFilesCleanup`.
+  const oldFilesCleanup = sandbox.oldFileCleanupSummary();
+  const deletedOldPaths = new Set(
+    (oldFilesCleanup?.deleted ?? [])
+      .map((fileId) => oldFilePathById.get(fileId))
+      .filter((path): path is string => path !== undefined),
+  );
   return {
     ...result,
     outcome: { resourceSnapshots, decisions, transferAttempts },
@@ -852,9 +891,10 @@ export async function runAcquisitionV2(request: RunAcquisitionV2Request): Promis
           replacement: {
             results: [...replaceResults.values()],
             rejected: newlyRejected,
-            oldFiles: [...oldFiles],
+            oldFiles: [...oldFiles].filter((path) => !deletedOldPaths.has(path)),
             identified: sandbox.identifiedThisRun(),
             ...(rejectedPersistFailed ? { rejectedPersistFailed: true } : {}),
+            ...(oldFilesCleanup ? { oldFilesCleanup } : {}),
           },
         }
       : {}),

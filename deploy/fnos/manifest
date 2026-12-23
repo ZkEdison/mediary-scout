@@ -1,0 +1,17 @@
+appname=mediary-scout-test
+version=1.0.0
+display_name=巡影（测试）
+desc=巡影（测试）：飞牛 fnOS ARM 开发测试包，仅供自用测试，未签名。默认端口 3010，使用独立的 mediary-scout-test 容器、数据目录和 STRM 目录，不影响现有 mediary-scout 与 strmgen 部署。
+source=thirdparty
+platform=arm
+maintainer=Mediary Scout
+maintainer_url=https://github.com/fancydirty/mediary-scout
+distributor=Mediary Scout
+distributor_url=https://github.com/fancydirty/mediary-scout
+os_min_version=1.2.1200
+desktop_uidir=ui
+desktop_applaunchname=mediary-scout-test.main
+service_port=${wizard_port}
+checkport=true
+ctl_stop=true
+disable_authorization_path=true

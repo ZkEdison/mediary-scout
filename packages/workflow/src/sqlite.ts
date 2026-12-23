@@ -72,6 +72,26 @@ import {
   type UserRequestStore,
   userMessageDrive,
 } from "./user-requests.js";
+import {
+  chunkDriveIndexEntries,
+  clampDriveIndexQueryLimit,
+  clampDriveIndexQueryOffset,
+  clampDriveIndexRunLimit,
+  dedupeDriveIndexEntries,
+  driveIndexEntryFromRow,
+  driveIndexRunFromRow,
+  escapeDriveIndexLikePattern,
+  normalizeDriveIndexExt,
+  normalizeDriveIndexPathPrefix,
+  DRIVE_INDEX_ENTRY_COLUMNS,
+  type DriveIndexEntry,
+  type DriveIndexEntryQuery,
+  type DriveIndexEntryRow,
+  type DriveIndexRun,
+  type DriveIndexRunRow,
+  type DriveIndexRunStatus,
+  type DriveIndexStats,
+} from "./drive-index.js";
 import { MAGNET_DEAD_LINK_TTL_MS } from "./acquisition-v2/dead-links.js";
 import type {
   Account,
@@ -308,6 +328,41 @@ export const SQLITE_SCHEMA = `
     used_bytes integer NOT NULL,
     probed_at text NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS drive_index_runs (
+    id text PRIMARY KEY,
+    account_id text NOT NULL,
+    storage_id text NOT NULL,
+    status text NOT NULL,
+    started_at text NOT NULL,
+    updated_at text NOT NULL,
+    finished_at text,
+    payload text NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS drive_index_runs_storage_status ON drive_index_runs (storage_id, status, started_at DESC);
+  CREATE INDEX IF NOT EXISTS drive_index_runs_account ON drive_index_runs (account_id, started_at DESC);
+  CREATE TABLE IF NOT EXISTS drive_file_index (
+    storage_id text NOT NULL,
+    account_id text NOT NULL,
+    file_id text NOT NULL,
+    parent_id text NOT NULL,
+    name text NOT NULL,
+    path text NOT NULL,
+    is_dir integer NOT NULL DEFAULT 0,
+    size_bytes integer NOT NULL DEFAULT 0,
+    ext text NOT NULL DEFAULT '',
+    is_video integer NOT NULL DEFAULT 0,
+    is_subtitle integer NOT NULL DEFAULT 0,
+    episode_code text,
+    first_seen_at text NOT NULL,
+    last_seen_at text NOT NULL,
+    last_sync_run_id text NOT NULL,
+    missing_at text,
+    PRIMARY KEY (storage_id, file_id)
+  );
+  CREATE INDEX IF NOT EXISTS drive_file_index_storage_parent ON drive_file_index (storage_id, parent_id);
+  CREATE INDEX IF NOT EXISTS drive_file_index_storage_path ON drive_file_index (storage_id, path);
+  CREATE INDEX IF NOT EXISTS drive_file_index_storage_name ON drive_file_index (storage_id, name);
+  CREATE INDEX IF NOT EXISTS drive_file_index_storage_missing ON drive_file_index (storage_id, missing_at);
   CREATE TABLE IF NOT EXISTS episode_copies (
     tracked_season_id text NOT NULL,
     episode_code text NOT NULL,
@@ -1934,6 +1989,258 @@ export class SqliteWorkflowRepository implements WorkflowRepository {
       usedBytes: Number(row.used_bytes),
       probedAt: String(row.probed_at),
     };
+  }
+
+  // ── Full-account drive file index ────────────────────────────────────────
+
+  async createDriveIndexRun(run: DriveIndexRun): Promise<void> {
+    this.db
+      .prepare(
+        "INSERT INTO drive_index_runs (id, account_id, storage_id, status, started_at, updated_at, finished_at, payload) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        run.id,
+        run.accountId,
+        run.storageId,
+        run.status,
+        run.startedAt,
+        run.updatedAt,
+        run.finishedAt,
+        JSON.stringify(run),
+      );
+  }
+
+  async updateDriveIndexRun(run: DriveIndexRun): Promise<boolean> {
+    const result = this.db
+      .prepare(
+        "UPDATE drive_index_runs SET account_id = ?, storage_id = ?, status = ?, started_at = ?, updated_at = ?, " +
+          "finished_at = ?, payload = ? WHERE id = ?",
+      )
+      .run(
+        run.accountId,
+        run.storageId,
+        run.status,
+        run.startedAt,
+        run.updatedAt,
+        run.finishedAt,
+        JSON.stringify(run),
+        run.id,
+      );
+    return result.changes > 0;
+  }
+
+  async getDriveIndexRun(runId: string): Promise<DriveIndexRun | null> {
+    const row = this.db
+      .prepare(
+        "SELECT id, account_id, storage_id, status, started_at, updated_at, finished_at, payload " +
+          "FROM drive_index_runs WHERE id = ?",
+      )
+      .get(runId) as DriveIndexRunRow | undefined;
+    return row ? driveIndexRunFromRow(row) : null;
+  }
+
+  async getLatestDriveIndexRun(
+    filter: { accountId?: string; storageId?: string; status?: DriveIndexRunStatus } = {},
+  ): Promise<DriveIndexRun | null> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.accountId !== undefined) {
+      where.push("account_id = ?");
+      params.push(filter.accountId);
+    }
+    if (filter.storageId !== undefined) {
+      where.push("storage_id = ?");
+      params.push(filter.storageId);
+    }
+    if (filter.status !== undefined) {
+      where.push("status = ?");
+      params.push(filter.status);
+    }
+    const row = this.db
+      .prepare(
+        "SELECT id, account_id, storage_id, status, started_at, updated_at, finished_at, payload " +
+          `FROM drive_index_runs ${where.length > 0 ? `WHERE ${where.join(" AND ")} ` : ""}` +
+          "ORDER BY started_at DESC, updated_at DESC, id DESC LIMIT 1",
+      )
+      .get(...params) as DriveIndexRunRow | undefined;
+    return row ? driveIndexRunFromRow(row) : null;
+  }
+
+  async listDriveIndexRuns(
+    filter: { accountId?: string; storageId?: string; limit?: number } = {},
+  ): Promise<DriveIndexRun[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter.accountId !== undefined) {
+      where.push("account_id = ?");
+      params.push(filter.accountId);
+    }
+    if (filter.storageId !== undefined) {
+      where.push("storage_id = ?");
+      params.push(filter.storageId);
+    }
+    params.push(clampDriveIndexRunLimit(filter.limit));
+    const rows = this.db
+      .prepare(
+        "SELECT id, account_id, storage_id, status, started_at, updated_at, finished_at, payload " +
+          `FROM drive_index_runs ${where.length > 0 ? `WHERE ${where.join(" AND ")} ` : ""}` +
+          "ORDER BY started_at DESC, updated_at DESC, id DESC LIMIT ?",
+      )
+      .all(...params) as DriveIndexRunRow[];
+    return rows.map(driveIndexRunFromRow);
+  }
+
+  async upsertDriveIndexEntries(entries: readonly DriveIndexEntry[]): Promise<number> {
+    if (entries.length === 0) return 0;
+    const deduped = dedupeDriveIndexEntries(entries);
+    if (deduped.length === 0) return 0;
+    const chunks = chunkDriveIndexEntries(deduped);
+    const rowPlaceholders = `(${Array.from({ length: 16 }, () => "?").join(", ")})`;
+    const transaction = this.db.transaction((): number => {
+      for (const chunk of chunks) {
+        const sql =
+          "INSERT INTO drive_file_index (storage_id, account_id, file_id, parent_id, name, path, is_dir, size_bytes, " +
+          "ext, is_video, is_subtitle, episode_code, first_seen_at, last_seen_at, last_sync_run_id, missing_at) " +
+          `VALUES ${chunk.map(() => rowPlaceholders).join(", ")} ` +
+          "ON CONFLICT (storage_id, file_id) DO UPDATE SET " +
+          "account_id = excluded.account_id, parent_id = excluded.parent_id, name = excluded.name, " +
+          "path = excluded.path, is_dir = excluded.is_dir, size_bytes = excluded.size_bytes, ext = excluded.ext, " +
+          "is_video = excluded.is_video, is_subtitle = excluded.is_subtitle, " +
+          "episode_code = excluded.episode_code, last_seen_at = excluded.last_seen_at, " +
+          "last_sync_run_id = excluded.last_sync_run_id, missing_at = excluded.missing_at";
+        const values: unknown[] = [];
+        for (const entry of chunk) {
+          values.push(
+            entry.storageId,
+            entry.accountId,
+            entry.fileId,
+            entry.parentId,
+            entry.name,
+            entry.path,
+            entry.isDir ? 1 : 0,
+            Number.isFinite(entry.sizeBytes) && entry.sizeBytes > 0 ? Math.trunc(entry.sizeBytes) : 0,
+            normalizeDriveIndexExt(entry.ext) ?? "",
+            entry.isVideo ? 1 : 0,
+            entry.isSubtitle ? 1 : 0,
+            entry.episodeCode,
+            entry.firstSeenAt,
+            entry.lastSeenAt,
+            entry.lastSyncRunId,
+            entry.missingAt,
+          );
+        }
+        this.db.prepare(sql).run(...values);
+      }
+      return deduped.length;
+    });
+    return transaction();
+  }
+
+  async markMissingDriveIndexEntries(input: {
+    storageId: string;
+    runId: string;
+    now?: string;
+  }): Promise<number> {
+    const now = input.now ?? new Date().toISOString();
+    const result = this.db
+      .prepare(
+        "UPDATE drive_file_index SET missing_at = ? " +
+          "WHERE storage_id = ? AND last_sync_run_id <> ? AND missing_at IS NULL",
+      )
+      .run(now, input.storageId, input.runId);
+    return result.changes;
+  }
+
+  async getDriveIndexStats(storageId: string): Promise<DriveIndexStats> {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS total, " +
+          "COALESCE(SUM(CASE WHEN is_dir THEN 0 ELSE 1 END), 0) AS files, " +
+          "COALESCE(SUM(CASE WHEN is_dir THEN 1 ELSE 0 END), 0) AS directories, " +
+          "COALESCE(SUM(CASE WHEN is_video THEN 1 ELSE 0 END), 0) AS videos, " +
+          "COALESCE(SUM(CASE WHEN is_subtitle THEN 1 ELSE 0 END), 0) AS subtitles, " +
+          "COALESCE(SUM(CASE WHEN missing_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS missing, " +
+          "COALESCE(SUM(CASE WHEN missing_at IS NOT NULL AND NOT is_dir THEN 1 ELSE 0 END), 0) AS missing_files, " +
+          "COALESCE(SUM(CASE WHEN missing_at IS NULL AND NOT is_dir THEN size_bytes ELSE 0 END), 0) AS present_size_bytes, " +
+          "MAX(last_seen_at) AS last_seen_at " +
+          "FROM drive_file_index WHERE storage_id = ?",
+      )
+      .get(storageId) as Record<string, unknown> | undefined;
+    const metrics = row ?? {};
+    const files = Number(metrics["files"] ?? 0);
+    const missingFiles = Number(metrics["missing_files"] ?? 0);
+    const lastSeenRaw = metrics["last_seen_at"];
+    return {
+      storageId,
+      total: Number(metrics["total"] ?? 0),
+      files,
+      directories: Number(metrics["directories"] ?? 0),
+      videos: Number(metrics["videos"] ?? 0),
+      subtitles: Number(metrics["subtitles"] ?? 0),
+      missing: Number(metrics["missing"] ?? 0),
+      missingFiles,
+      presentFiles: Math.max(0, files - missingFiles),
+      presentSizeBytes: Number(metrics["present_size_bytes"] ?? 0),
+      lastSeenAt: lastSeenRaw === null || lastSeenRaw === undefined ? null : String(lastSeenRaw),
+    };
+  }
+
+  async listDriveIndexEntries(query: DriveIndexEntryQuery): Promise<DriveIndexEntry[]> {
+    const where: string[] = ["storage_id = ?"];
+    const params: unknown[] = [query.storageId];
+    const add = (clause: string, ...values: unknown[]): void => {
+      where.push(clause);
+      params.push(...values);
+    };
+    if (query.accountId !== undefined) {
+      add("account_id = ?", query.accountId);
+    }
+    if (query.parentId !== undefined) {
+      add("parent_id = ?", query.parentId);
+    }
+    if (query.path !== undefined) {
+      add("path = ?", query.path);
+    }
+    const prefix = normalizeDriveIndexPathPrefix(query.pathPrefix);
+    if (prefix !== undefined) {
+      add("(path = ? OR substr(path, 1, length(?) + 1) = ? || '/')", prefix, prefix, prefix);
+    }
+    if (query.name !== undefined) {
+      add("name = ?", query.name);
+    }
+    if (query.nameContains !== undefined) {
+      add(
+        "lower(name) LIKE ? ESCAPE '\\'",
+        `%${escapeDriveIndexLikePattern(query.nameContains.toLowerCase())}%`,
+      );
+    }
+    const ext = normalizeDriveIndexExt(query.ext);
+    if (ext !== undefined) {
+      add("ext = ?", ext);
+    }
+    if (query.isVideo !== undefined) {
+      add("is_video = ?", query.isVideo ? 1 : 0);
+    }
+    if (query.isSubtitle !== undefined) {
+      add("is_subtitle = ?", query.isSubtitle ? 1 : 0);
+    }
+    if (query.isDir !== undefined) {
+      add("is_dir = ?", query.isDir ? 1 : 0);
+    }
+    if (query.missingOnly === true) {
+      where.push("missing_at IS NOT NULL");
+    } else if (query.includeMissing === false) {
+      where.push("missing_at IS NULL");
+    }
+    params.push(clampDriveIndexQueryLimit(query.limit), clampDriveIndexQueryOffset(query.offset));
+    const rows = this.db
+      .prepare(
+        `SELECT ${DRIVE_INDEX_ENTRY_COLUMNS} FROM drive_file_index WHERE ${where.join(" AND ")} ` +
+          "ORDER BY is_dir DESC, path ASC, file_id ASC LIMIT ? OFFSET ?",
+      )
+      .all(...params) as DriveIndexEntryRow[];
+    return rows.map(driveIndexEntryFromRow);
   }
 
   async upsertEpisodeCopies(copies: readonly EpisodeCopy[]): Promise<void> {

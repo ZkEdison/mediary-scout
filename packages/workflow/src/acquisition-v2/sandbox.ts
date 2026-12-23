@@ -348,9 +348,37 @@ export interface TaskSandboxOptions {
    *  run (never deleted, moved, renamed or flattened away), without the replace
    *  tools. The sandbox has no file↔episode map, so it protects all of them. */
   protectExistingFiles?: boolean;
+  /** 115-only replace cleanup (default false): after reportReplacement records an
+   *  episode "replaced" — which already verified the NEW file(s) in that episode's
+   *  own target dir — delete the OLD fileIds that episode's rejectCurrentSource
+   *  recorded this run. Only the orchestrator turns this on, for a pan115 run.
+   *  Old files of unreplaced episodes, files not recorded by rejectCurrentSource, and
+   *  every new/replacement file are never touched; a delete that is not confirmed
+   *  leaves the old file in place and is reported (see ReplacedOldFilesCleanup). */
+  deleteReplacedOldFiles?: boolean;
   /** Listings of the staging directory use this maxDepth. A recovery sets
    *  JANITOR_LIST_DEPTH. Absent: the storage default (ordinary runs). */
   stagingListDepth?: number;
+}
+
+/** One automatic cleanup pass for the old copies of replaced episodes (115-only).
+ *  It only ever considers fileIds `rejectCurrentSource` recorded as an episode's OLD
+ *  copy; new files are never candidates and an episode not recorded "replaced" keeps
+ *  its old copy. When storage does not confirm a deletion the old file is still there
+ *  and is listed under `failed` — never reported as deleted. */
+export interface ReplacedOldFilesCleanup {
+  /** Episodes whose old copies this cleanup pass covered (reported "replaced"). */
+  episodes: string[];
+  /** Old file ids the cleanup asked storage to delete. */
+  attempted: string[];
+  /** Old file ids storage CONFIRMED deleted. */
+  deleted: string[];
+  /** Old file ids NOT confirmed deleted — they remain in the library (the storage
+   *  reported them undeleted in a partial result, or the delete call threw). */
+  failed: Array<{ fileId: string; episode: string; directoryId: string; reason: string }>;
+  /** Old file ids deliberately left in place (e.g. the same file is also the old
+   *  copy of an episode not reported replaced, or it is a replacement file now). */
+  kept: Array<{ fileId: string; episode: string; reason: string }>;
 }
 
 /** What the models see of a memory entry (no persistence identifiers). */
@@ -462,17 +490,29 @@ export class TaskSandbox {
   private readonly replace: TaskSandboxOptions["replace"];
   private readonly isRejected: TaskSandboxOptions["isRejected"];
   private readonly protectExistingFiles: boolean;
+  /** 115-only: delete the old copies recorded by rejectCurrentSource after their
+   *  episode is confirmed "replaced" (see ReplacedOldFilesCleanup). */
+  private readonly deleteReplacedOldFiles: boolean;
   private readonly stagingListDepth: number | undefined;
   /** Set once captureProtectedFiles has listed the target dirs (see assertRejectedFirst). */
   private protectedCaptured = false;
   /** Replace runs: every file in a target dir when the run started (the user's
    *  current copy — it must survive the run), keyed by id, with its dir label
-   *  ("Season 01", or "" for the movie dir). Only these can be rejected. */
-  private readonly protectedFiles = new Map<string, { file: SimTreeFile; dirLabel: string }>();
+   *  ("Season 01", or "" for the movie dir) and the id of the directory it lives in
+   *  (needed to delete a replaced episode's old copy in the right directory). Only
+   *  these can be rejected. */
+  private readonly protectedFiles = new Map<string, { file: SimTreeFile; dirLabel: string; directoryId: string }>();
   /** Episodes already reported this run, with the outcome recorded. */
   private readonly reportedEpisodes = new Map<string, "replaced" | "not_found">();
   /** Episodes the agent rejected via rejectCurrentSource (in order). */
   private readonly rejectedEpisodes: string[] = [];
+  /** Per episode: the OLD files rejectCurrentSource recorded this run, each with the
+   *  target directory it was found in. The only candidates for 115 replace cleanup. */
+  private readonly rejectedOldFiles = new Map<string, Array<{ fileId: string; directoryId: string }>>();
+  /** Old file ids already confirmed deleted by a cleanup pass (never retried). */
+  private readonly deletedOldFileIds = new Set<string>();
+  /** What every cleanup pass did, in order (for oldFileCleanupSummary()). */
+  private readonly oldFileCleanups: ReplacedOldFilesCleanup[] = [];
   /** Episodes the agent declared have no old file in the library (a rejectCurrentSource
    *  group with fileIds []): nothing to reject, so they pass the reject-before-transfer
    *  gate without a rejected row. The sandbox has no file↔episode map, so this is the
@@ -535,6 +575,7 @@ export class TaskSandbox {
     this.isRejected = options.isRejected;
     this.linkOf = options.linkOf;
     this.protectExistingFiles = options.protectExistingFiles === true;
+    this.deleteReplacedOldFiles = options.deleteReplacedOldFiles === true;
     this.stagingListDepth = options.stagingListDepth;
   }
 
@@ -1338,6 +1379,9 @@ export class TaskSandbox {
    *  round. Correctness is the prompt ordering (clean/flatten, THEN mark last),
    *  not a system gate that costs extra 115 reads. No fileId↔episode map (§1.13):
    *  the code IS the unit; the agent names what it judged present.
+   *  Outside a replace run a file that was already in the target dir before this run
+   *  is valid evidence: after inspectTargetDir the agent may mark its episode from
+   *  that existing file without searching or transferring (reuse, no re-acquisition).
    *
    *  Replace runs are the one exception: a requested/rejected episode's OLD file is
    *  already there, and marking it would meet coverage and block every transfer. So
@@ -1613,11 +1657,13 @@ export class TaskSandbox {
     if ((!this.replace && !this.protectExistingFiles) || !this.storage) return;
     for (const [season, directoryId] of this.seasonDirs) {
       const dirLabel = `Season ${String(season).padStart(2, "0")}`;
-      for (const file of await this.listTreeOf(directoryId)) this.protectedFiles.set(file.id, { file, dirLabel });
+      for (const file of await this.listTreeOf(directoryId)) {
+        this.protectedFiles.set(file.id, { file, dirLabel, directoryId });
+      }
     }
     if (this.movieDir !== undefined) {
       for (const file of await this.listTreeOf(this.movieDir)) {
-        this.protectedFiles.set(file.id, { file, dirLabel: "" });
+        this.protectedFiles.set(file.id, { file, dirLabel: "", directoryId: this.movieDir });
       }
     }
     this.protectedCaptured = true;
@@ -1822,6 +1868,16 @@ export class TaskSandbox {
     // a no-file declaration that rode in the same call.
     if (items.length > 0) await this.replace.onReject(items);
     for (const group of withFiles) {
+      // Remember the OLD files this episode is being rejected for (with the target
+      // directory each came from) — the sole candidates for 115 replace cleanup.
+      const oldFiles = this.rejectedOldFiles.get(group.episode) ?? [];
+      for (const fileId of group.fileIds) {
+        const protectedFile = this.protectedFiles.get(fileId);
+        if (protectedFile && !oldFiles.some((entry) => entry.fileId === fileId)) {
+          oldFiles.push({ fileId, directoryId: protectedFile.directoryId });
+        }
+      }
+      this.rejectedOldFiles.set(group.episode, oldFiles);
       if (!this.need.includes(group.episode)) this.need.push(group.episode);
       if (!this.rejectedEpisodes.includes(group.episode)) this.rejectedEpisodes.push(group.episode);
     }
@@ -1832,6 +1888,151 @@ export class TaskSandbox {
     if (items.length > 0) await this.refilterCachedSnapshots();
     const declared = [...new Set(noFile.map((group) => group.episode))];
     return { rejected: items.length, ...(declared.length > 0 ? { declaredNoFile: declared } : {}) };
+  }
+
+  /** 115 only, and only when deleteReplacedOldFiles is on: delete the OLD copies
+   *  rejectCurrentSource recorded for the episodes just confirmed "replaced". Runs
+   *  strictly AFTER the report was recorded — the NEW files were already verified in
+   *  each episode's own target dir — and never touches anything else: a file is a
+   *  candidate only if it is in rejectedOldFiles for a replaced episode, it is not a
+   *  newly materialized/replacement file, and every episode that rejected it has been
+   *  reported replaced (a file shared with an unreplaced episode stays). A throw or an
+   *  incomplete `deleted` result leaves the old copy in place and is reported under
+   *  `failed`; this method never throws, so the recorded replacement still stands.
+   *  Uses storage.deleteFiles directly (inside the system); the agent-facing deleteFiles
+   *  keeps its protected-file guard unchanged. */
+  private async cleanupReplacedOldFiles(episodes: readonly string[]): Promise<ReplacedOldFilesCleanup | undefined> {
+    if (!this.deleteReplacedOldFiles || !this.storage) return undefined;
+    const replacedNow = episodes.filter((episode) => this.reportedEpisodes.get(episode) === "replaced");
+    if (replacedNow.length === 0) return undefined;
+    // Which episodes each rejected old file belongs to, across the whole run, and the
+    // directory it was found in.
+    const owners = new Map<string, Set<string>>();
+    for (const [episode, files] of this.rejectedOldFiles) {
+      for (const entry of files) {
+        const set = owners.get(entry.fileId) ?? new Set<string>();
+        set.add(episode);
+        owners.set(entry.fileId, set);
+      }
+    }
+    const kept: ReplacedOldFilesCleanup["kept"] = [];
+    const byDirectory = new Map<string, Array<{ fileId: string; episode: string }>>();
+    for (const episode of replacedNow) {
+      for (const entry of this.rejectedOldFiles.get(episode) ?? []) {
+        if (this.deletedOldFileIds.has(entry.fileId)) continue;
+        // Never touch a new/replacement file (even if an id somehow appeared in both).
+        if (this.materializedBy.has(entry.fileId) || this.fileBackedEpisode.has(entry.fileId)) continue;
+        const fileOwners = owners.get(entry.fileId) ?? new Set([episode]);
+        const unreplacedOwner = [...fileOwners].find((owner) => this.reportedEpisodes.get(owner) !== "replaced");
+        if (unreplacedOwner !== undefined) {
+          if (!kept.some((item) => item.fileId === entry.fileId)) {
+            kept.push({
+              fileId: entry.fileId,
+              episode,
+              reason: `also the old copy of ${unreplacedOwner}, which was not reported replaced`,
+            });
+          }
+          continue;
+        }
+        const list = byDirectory.get(entry.directoryId) ?? [];
+        if (!list.some((item) => item.fileId === entry.fileId)) list.push({ fileId: entry.fileId, episode });
+        byDirectory.set(entry.directoryId, list);
+      }
+    }
+    const attempted: string[] = [];
+    const deleted: string[] = [];
+    const failed: ReplacedOldFilesCleanup["failed"] = [];
+    for (const [directoryId, items] of byDirectory) {
+      const ids = items.map((item) => item.fileId);
+      const episodeOf = (fileId: string): string => items.find((item) => item.fileId === fileId)?.episode ?? replacedNow[0]!;
+      attempted.push(...ids);
+      try {
+        const result = await this.storage.deleteFiles({ directoryId, fileIds: ids });
+        const confirmed = new Set(result.deleted);
+        for (const fileId of ids) {
+          if (confirmed.has(fileId)) {
+            deleted.push(fileId);
+            this.deletedOldFileIds.add(fileId);
+            this.protectedFiles.delete(fileId);
+          } else {
+            failed.push({
+              fileId,
+              episode: episodeOf(fileId),
+              directoryId,
+              reason: "storage did not confirm the deletion (deleted list was incomplete); the old file was left in place",
+            });
+          }
+        }
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        for (const fileId of ids) {
+          failed.push({
+            fileId,
+            episode: episodeOf(fileId),
+            directoryId,
+            reason: `deleteFiles failed: ${reason}`.slice(0, 300),
+          });
+        }
+      }
+    }
+    // A confirmed-deleted id never needs cleaning again; clear it from the per-episode
+    // old-copy lists too so a later pass does not attempt a second delete of it.
+    if (deleted.length > 0) {
+      for (const files of this.rejectedOldFiles.values()) {
+        for (let index = files.length - 1; index >= 0; index -= 1) {
+          if (this.deletedOldFileIds.has(files[index]!.fileId)) files.splice(index, 1);
+        }
+      }
+    }
+    if (attempted.length === 0 && kept.length === 0) return undefined;
+    const cleanup: ReplacedOldFilesCleanup = {
+      episodes: [...replacedNow],
+      attempted,
+      deleted,
+      failed,
+      kept,
+    };
+    this.oldFileCleanups.push(cleanup);
+    const ok = failed.length === 0;
+    this.auditEvents.push({
+      type: "replacement_old_files_cleanup",
+      message: ok
+        ? `115 换源旧文件清理:已删除 ${deleted.length}/${attempted.length} 个旧文件${kept.length > 0 ? `,保留 ${kept.length} 个与其他未替换集共用的旧文件` : ""}`
+        : `115 换源旧文件清理未完成:已删除 ${deleted.length}/${attempted.length} 个旧文件,${failed.length} 个删除未确认、仍留在库中(${failed.map((item) => item.fileId).join(", ")})`,
+      data: { ok, episodes: cleanup.episodes, attempted, deleted, failed, kept },
+    });
+    return cleanup;
+  }
+
+  /** What this run's automatic replaced-old-file cleanup has done so far. Undefined
+   *  until a cleanup pass was attempted (so non-115/disabled runs expose nothing).
+   *  `kept` only names files still left in place (a later pass may have deleted one). */
+  oldFileCleanupSummary(): ReplacedOldFilesCleanup | undefined {
+    if (this.oldFileCleanups.length === 0) return undefined;
+    const episodes: string[] = [];
+    const attempted: string[] = [];
+    const deleted: string[] = [];
+    const failed: ReplacedOldFilesCleanup["failed"] = [];
+    const kept: ReplacedOldFilesCleanup["kept"] = [];
+    for (const cleanup of this.oldFileCleanups) {
+      for (const episode of cleanup.episodes) if (!episodes.includes(episode)) episodes.push(episode);
+      for (const fileId of cleanup.attempted) if (!attempted.includes(fileId)) attempted.push(fileId);
+      for (const fileId of cleanup.deleted) if (!deleted.includes(fileId)) deleted.push(fileId);
+      for (const item of cleanup.failed) {
+        if (!failed.some((existing) => existing.fileId === item.fileId)) failed.push(item);
+      }
+      for (const item of cleanup.kept) {
+        if (!kept.some((existing) => existing.fileId === item.fileId)) kept.push(item);
+      }
+    }
+    return {
+      episodes,
+      attempted,
+      deleted,
+      failed,
+      // A file kept by one pass and deleted by a later one is no longer "kept".
+      kept: kept.filter((item) => !attempted.includes(item.fileId)),
+    };
   }
 
   /** Per-episode outcome of the request. Every episode must be requested or rejected
@@ -1849,7 +2050,13 @@ export class TaskSandbox {
    *  the target dirs: that episode is recorded not_found (see notInTarget). A replaced
    *  result carries the named videos' real size, and its files can no longer be deleted
    *  this run. An episode is recorded once — except that an earlier not_found may be
-   *  upgraded to replaced; other repeats come back as `ignored`. */
+   *  upgraded to replaced; other repeats come back as `ignored`.
+   *  With deleteReplacedOldFiles on (115 only), AFTER the report is recorded each
+   *  replaced episode's OLD copies (recorded by rejectCurrentSource this run) are
+   *  deleted from their target dirs; the outcome is returned as `oldFilesCleanup`
+   *  (present only when a cleanup was attempted) and audited. A failed delete never
+   *  throws away the report and never claims success: the old file stays and is
+   *  listed under `failed`. */
   async reportReplacement(input: {
     results: Array<{ episode: string; outcome: "replaced" | "not_found"; candidateId?: string; fileIds?: string[]; note: string }>;
   }): Promise<{
@@ -1858,6 +2065,9 @@ export class TaskSandbox {
     /** "replaced" episodes recorded not_found because a named file is not in a target
      *  dir now (still in staging, or deleted since). */
     notInTarget?: Array<{ episode: string; reason: string }>;
+    /** 115-only automatic old-copy cleanup after this call recorded replacements.
+     *  Absent when the cleanup switch is off or nothing was eligible. */
+    oldFilesCleanup?: ReplacedOldFilesCleanup;
   }> {
     if (!this.replace) throw new Error("SANDBOX_NO_REPLACE: this run has no user request");
     this.assertEpisodeTokens(input.results.map((r) => r.episode));
@@ -1991,7 +2201,17 @@ export class TaskSandbox {
       if (r.outcome === "replaced") for (const id of checkedFiles.get(r.episode) ?? []) this.fileBackedEpisode.set(id, r.episode);
     }
     if (recorded.length > 0) await this.replace.onReport(recorded.map((r) => ({ ...r, note: r.note.slice(0, 200) })));
-    return { recorded: recorded.length, ignored, ...(notInTarget.length > 0 ? { notInTarget } : {}) };
+    // Cleanup runs only AFTER the report was recorded (the replacement stands on the
+    // verified NEW files); a delete failure is returned/audited, never thrown here.
+    const oldFilesCleanup = await this.cleanupReplacedOldFiles(
+      recorded.filter((r) => r.outcome === "replaced").map((r) => r.episode),
+    );
+    return {
+      recorded: recorded.length,
+      ignored,
+      ...(notInTarget.length > 0 ? { notInTarget } : {}),
+      ...(oldFilesCleanup ? { oldFilesCleanup } : {}),
+    };
   }
 
   /** End of run: every episode the user asked about (tags / pending) or the agent

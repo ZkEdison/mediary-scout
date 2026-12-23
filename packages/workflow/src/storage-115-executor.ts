@@ -7,7 +7,12 @@ import type {
 } from "./domain.js";
 import { episodeCodeFromFileName } from "./episode-code.js";
 import { isPan115AuthError } from "./pan115-cookie-client.js";
-import type { DriveDownloadLink, StorageExecutor, UnparsedVideoFile } from "./ports.js";
+import type {
+  DriveDirectoryEntry,
+  DriveDownloadLink,
+  StorageExecutor,
+  UnparsedVideoFile,
+} from "./ports.js";
 
 /**
  * Depth bound for the recursive video collectors, matching listTree's default.
@@ -81,6 +86,8 @@ export interface Pan115Item {
   size?: string | number;
   s?: string | number;
   fc?: string | number;
+  /** Pickcode (present on file rows from /files). */
+  pc?: string;
   isDirectory?: boolean;
 }
 
@@ -178,6 +185,14 @@ export interface Pan115ApiGuardEvent {
 
 export interface Pan115ApiGuardOptions {
   minDelayMs?: number;
+  /** Extra random spacing added on top of minDelayMs before each call (0..N ms),
+   *  drawn from `random()`. Default 0 = no jitter (existing pacing is unchanged);
+   *  the drive-index scanner turns it on so a multi-hour scan does not look like
+   *  clockwork to 115's risk control. */
+  minDelayJitterMs?: number;
+  /** RNG used for the jitter above, in [0, 1). Injectable for deterministic tests;
+   *  defaults to Math.random. */
+  random?: () => number;
   maxCallsPerOperation?: number;
   /** Calls held back from TRANSFER-class operations (receiveShare / addOfflineTask):
    *  they are refused once callCount reaches maxCallsPerOperation − this value,
@@ -207,6 +222,8 @@ export class Pan115RiskControlError extends Error {
 
 export class Pan115ApiGuard {
   private readonly minDelayMs: number;
+  private readonly minDelayJitterMs: number;
+  private readonly random: () => number;
   private readonly maxCallsPerOperation: number;
   private readonly transferReserveCalls: number;
   private readonly harnessReserveCalls: number;
@@ -222,6 +239,8 @@ export class Pan115ApiGuard {
 
   constructor(options: Pan115ApiGuardOptions = {}) {
     this.minDelayMs = options.minDelayMs ?? 0;
+    this.minDelayJitterMs = Math.max(0, options.minDelayJitterMs ?? 0);
+    this.random = options.random ?? Math.random;
     this.maxCallsPerOperation = options.maxCallsPerOperation ?? 80;
     this.transferReserveCalls = Math.max(0, options.transferReserveCalls ?? 0);
     this.harnessReserveCalls = Math.max(0, options.harnessReserveCalls ?? 0);
@@ -326,7 +345,11 @@ export class Pan115ApiGuard {
       return;
     }
     const elapsedMs = this.now() - this.lastCallAt;
-    const delayMs = Math.max(0, this.minDelayMs - elapsedMs);
+    // Jitter is 0 by default: the existing acquisition/patrol pacing is byte-for-byte
+    // the same unless a caller explicitly opts in (the drive-index scanner does).
+    const jitterMs =
+      this.minDelayJitterMs > 0 ? Math.floor(Math.max(0, Math.min(1, this.random())) * this.minDelayJitterMs) : 0;
+    const delayMs = Math.max(0, this.minDelayMs + jitterMs - elapsedMs);
     if (delayMs <= 0) {
       return;
     }
@@ -792,6 +815,33 @@ export class Storage115Executor implements StorageExecutor {
       }
     }
     return dirs;
+  }
+
+  /**
+   * Immediate children of ANY directory (account root "0", protected/parent dirs,
+   * leaves) — read-only metadata, one guarded 115 `listItems` operation. This is the
+   * full-account drive-index lister; it does NOT recurse and does NOT go through
+   * `assertSafeRecursiveListTarget`, so root/parent protection for listTree/
+   * listVideoFiles remains fully in force.
+   */
+  async listDirectoryEntries(directoryId: string): Promise<DriveDirectoryEntry[]> {
+    const safeDirectoryId = normalizeDirectoryId(directoryId);
+    const items = await this.callApi("listItems", () => this.api.listItems({ directoryId: safeDirectoryId }));
+    const entries: DriveDirectoryEntry[] = [];
+    for (const item of items) {
+      const isDir = isDirectory(item);
+      const id = isDir ? directoryIdFromItem(item) : fileIdFromItem(item);
+      if (!id) {
+        continue;
+      }
+      const name = itemName(item);
+      if (isDir) {
+        entries.push({ id, name, isDir: true });
+      } else {
+        entries.push({ id, name, isDir: false, sizeBytes: numberValue(item.size ?? item.s) });
+      }
+    }
+    return entries;
   }
 
   async moveFiles(input: { fileIds: string[]; targetDirectoryId: string }): Promise<{ moved: string[] }> {

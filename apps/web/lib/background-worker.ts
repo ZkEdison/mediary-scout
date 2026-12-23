@@ -33,6 +33,11 @@ export interface DrainDeps {
   autoUpdate?: (() => Promise<void>) | undefined;
   /** Progressive Virtual Emby TMDB enrichment cache warmer — self-throttled, non-blocking. */
   warmEnrichment?: (() => Promise<void>) | undefined;
+  /** Fires the 115 full-account index scheduler. Must be fire-and-forget (like
+   *  warmEnrichment): the index scan is a long job driven by its own async loop, so
+   *  the tick only kicks it and never awaits the scan. Optional so existing
+   *  callers/tests behave unchanged. */
+  driveIndex?: (() => Promise<unknown> | void) | undefined;
   /** How many queued runs may go at once (the 同时处理 setting, shared with the patrol).
    *  Absent ⇒ 1: one after another. */
   concurrency?: (() => Promise<number>) | undefined;
@@ -60,6 +65,17 @@ async function runWarmEnrichment(deps: DrainDeps): Promise<void> {
   } catch (error) {
     console.error(
       `[background-worker] TMDB enrichment warm failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+async function runDriveIndex(deps: DrainDeps): Promise<void> {
+  if (!deps.driveIndex) return;
+  try {
+    await deps.driveIndex();
+  } catch (error) {
+    console.error(
+      `[background-worker] drive index kick failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -92,6 +108,9 @@ export async function drainQueueOnce(deps: DrainDeps): Promise<number> {
   // Fire-and-forget: TMDB enrichment warming is self-throttled and guarded against overlap,
   // and must never delay queued acquisitions or daily patrols if TMDB is slow.
   void runWarmEnrichment(deps);
+  // Fire-and-forget too: the 115 drive-index scheduler has its own single-flight loop
+  // and self-gates by daily schedule/backoff, so a kick is a cheap non-blocking call.
+  void runDriveIndex(deps);
   return drained;
 }
 
@@ -208,6 +227,8 @@ export interface WorkerRuntime {
   autoUpdate?: () => Promise<void>;
   /** Progressive Virtual Emby TMDB enrichment cache warmer (see DrainDeps). */
   warmEnrichment?: () => Promise<void>;
+  /** 115 full-account index scheduler kick (see DrainDeps). Fire-and-forget. */
+  driveIndex?: () => Promise<unknown> | void;
   /** How many queued runs may go at once (see DrainDeps). Optional so test runtimes can omit it. */
   concurrency?: () => Promise<number>;
 }
@@ -228,12 +249,14 @@ export async function defaultRuntime(): Promise<WorkerRuntime> {
     workerHasConfiguredDrive,
     getWorkerConcurrency,
   } = await import("./workflow-runtime");
+  const { kickDriveIndexSync } = await import("./drive-index-sync");
   return {
     runNext: (claim) => runNextQueuedWorkflow(claim),
     concurrency: () => getWorkerConcurrency(),
     runScheduled: () => runScheduledType3(),
     autoUpdate: () => runAutoUpdateIfDue(),
     warmEnrichment: () => runTmdbEnrichmentWarmIfDue(),
+    driveIndex: () => kickDriveIndexSync(),
     recover: () => recoverOrphanedRuns(),
     isDriveConfigured: () => workerHasConfiguredDrive(),
   };
@@ -284,6 +307,7 @@ export function startBackgroundWorker(options?: { pollMs?: number; runtime?: Wor
           isDriveConfigured: runtime.isDriveConfigured,
           autoUpdate: runtime.autoUpdate,
           warmEnrichment: runtime.warmEnrichment,
+          driveIndex: runtime.driveIndex,
           concurrency: runtime.concurrency,
           pollMs,
         });

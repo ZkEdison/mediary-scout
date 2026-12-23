@@ -1,0 +1,99 @@
+# 巡影（测试）· 飞牛 fnOS 开发测试 FPK 的 Docker Compose
+#
+# 这是独立测试实例，不是现有 mediary-scout 项目的编排文件：
+#   - Compose 项目 / 网络：mediary-scout-test（由 config/resource 的 docker-project 声明）
+#   - 容器：mediary-scout-test-web / -postgres / -pansou
+#   - 默认端口 3010（wizard_port），默认数据/STRM 都在 FPK 自己的 TRIM_PKGVAR 下
+#   - 默认不包含 updater / cloudflared
+#
+# fnOS 应用中心根据 config/resource 启停本文件；cmd/main 只做安全校验和状态检查。
+# 不要在现有 mediary-scout 项目目录里执行本文件，也不要对现有项目运行 down/prune。
+#
+# 变量来自 manifest、fnOS 运行时环境（TRIM_*）与 wizard/install：
+#   wizard_port / wizard_data_dir / wizard_strm_dir / wizard_public_base_url
+#   wizard_web_image / wizard_postgres_image / wizard_pansou_image
+# 所有目录变量都使用嵌套默认值：留空时回落到 TRIM_PKGVAR 下的独立目录。
+
+name: mediary-scout-test
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: ${wizard_postgres_image:-docker.1ms.run/library/postgres:16-alpine}
+    container_name: mediary-scout-test-postgres
+    environment:
+      POSTGRES_DB: mediatrack
+      POSTGRES_USER: mediatrack
+      POSTGRES_PASSWORD: mediatrack
+      TZ: ${TRIM_SYS_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      # 数据目录：默认 ${TRIM_PKGVAR}/data/pgdata，或 wizard 选择的数据根目录。
+      - "${wizard_data_dir:-${TRIM_PKGVAR}/data}/pgdata:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mediatrack -d mediatrack"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    logging: *default-logging
+    restart: unless-stopped
+
+  pansou:
+    # ghcr.io 不受 Docker Hub 镜像源影响；拉不动时用 wizard_pansou_image 换成可用源。
+    image: ${wizard_pansou_image:-ghcr.io/fish2018/pansou-web:latest}
+    container_name: mediary-scout-test-pansou
+    env_file:
+      # 与主项目相同的公开 Telegram 频道 / 插件默认配置（115 + 网盘源）。
+      - ./pansou.channels.env
+    environment:
+      TZ: ${TRIM_SYS_TIMEZONE:-Asia/Shanghai}
+    logging: *default-logging
+    restart: unless-stopped
+
+  web:
+    # 必须先在飞牛上用当前源码构建/加载这个独立 tag；不要改回现有的 mediary-scout-web。
+    image: ${wizard_web_image:-mediary-scout-fnos-web:latest}
+    container_name: mediary-scout-test-web
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pansou:
+        condition: service_started
+    environment:
+      # 容器内通过 Compose 项目网络访问同项目的 postgres / pansou；与旧项目网络隔离。
+      MEDIA_TRACK_POSTGRES_URL: postgres://mediatrack:mediatrack@postgres:5432/mediatrack
+      PANSOU_BASE_URL: http://pansou
+      MEDIA_TRACK_SEARCH_PROVIDER: tmdb
+      MEDIA_TRACK_WORKFLOW_ADAPTER: pansou
+      MEDIA_TRACK_STORAGE_ADAPTER: "115"
+      MEDIA_TRACK_AGENT_ADAPTER: vercel-ai
+      MEDIA_TRACK_DEMO_SEED: "0"
+      MEDIA_TRACK_DATA_DIR: /app/data
+      MEDIA_TRACK_STRM_DIR: /app/strm
+      # 写入 .strm 的播放地址；留空时应用使用当前请求的 origin。
+      MEDIA_TRACK_PUBLIC_BASE_URL: ${wizard_public_base_url:-}
+      TZ: ${TRIM_SYS_TIMEZONE:-Asia/Shanghai}
+    volumes:
+      # 应用数据（字幕、缓存等）：默认 ${TRIM_PKGVAR}/data/web
+      - "${wizard_data_dir:-${TRIM_PKGVAR}/data}/web:/app/data"
+      # STRM 输出目录：默认 ${TRIM_PKGVAR}/strm（独立测试目录）
+      - "${wizard_strm_dir:-${TRIM_PKGVAR}/strm}:/app/strm"
+    ports:
+      # 只暴露 web 的宿主端口；postgres / pansou 不映射到宿主机。
+      # 默认 3010；wizard_port 可在安装时改为其它空闲端口（避开现有 3000）。
+      - "${wizard_port:-${TRIM_SERVICE_PORT:-3010}}:3000"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging: *default-logging
+    restart: unless-stopped

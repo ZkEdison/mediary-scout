@@ -20,7 +20,7 @@
   <a href="README.en.md">English</a>
 </p>
 
-你说要哪部电影、剧或番，agent 自己去搜资源，挑最合适的转存进你自己的网盘（夸克 / UC / 115 / 光鸭 / 123 / 天翼），转完读回来确认真的到了，之后缺哪集还会接着补。内置[零扫库虚拟 Emby](docs/virtual-emby.md)，打开网易爆米花 / Infuse / Yamby / VidHub 等播放器直连就能看。
+你说要哪部电影、剧或番，agent 自己去搜资源，挑最合适的转存进你自己的网盘（115 为主力，兼容夸克 / UC / 光鸭 / 123 / 天翼），转完读回来确认真的到了，之后缺哪集还会接着补。支持导出 [STRM + 外挂字幕](docs/strm-feiniu.md)，飞牛 OS（fnOS）等 NAS 的媒体库可以直接扫描播放。
 
 点击前往下载：[GitHub Releases](https://github.com/fancydirty/mediary-scout/releases/latest)（macOS / Windows 桌面版）
 
@@ -75,7 +75,7 @@ docker compose up -d
 ## 更多文档
 
 - [官网指南中心](https://mediaryscout.app/guides/)：[NAS / Docker 部署教程](https://mediaryscout.app/guides/docker-nas-deploy/) · [网盘与搜索源配置](https://mediaryscout.app/guides/cloud-drive-setup/) · [与 MoviePilot / Sonarr 对比](https://mediaryscout.app/compare/mediary-scout-vs-moviepilot-sonarr/)
-- [内置虚拟 Emby](docs/virtual-emby.md)：零 STRM、零挂载、零扫库，播放器直连六大网盘与外挂字幕
+- [飞牛 OS 使用 STRM + 字幕](docs/strm-feiniu.md)：把已获取的 115 影视导出为 `.strm` 与外挂字幕，交给飞牛影视扫描
 - [部署指南](docs/deploy.md)
 - [Agent API](https://mediaryscout.app/features/agent-api/)（[仓库文档](docs/agent-api.md)）：让 Claude Code、Codex、OpenClaw 等 agent 直接操作巡影
 - [AI 选源与外挂字幕](https://mediaryscout.app/features/smart-search-and-subtitles/) · [搜索与网页查证](docs/web-research.md)：描述也能找片；官方不分季的作品怎么对集号

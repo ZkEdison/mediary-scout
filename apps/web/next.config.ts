@@ -38,12 +38,18 @@ const nextConfig: NextConfig = {
   // Cache Components: PPR becomes the default rendering model. "use cache"
   // builds the static shell; runtime reads live inside Suspense holes.
   cacheComponents: true,
+  // ARM NAS builds (e.g. RK3399 / 4 GB RAM) are CPU- and memory-constrained:
+  // 5 parallel export workers made several pages exceed Next's 60s default.
+  // Keep the build reliable on the target fnOS device instead of chasing the
+  // fastest x86 build.
+  staticPageGenerationTimeout: 300,
   // Keep a visited route (and its loading boundary) reusable in the client Router
   // Cache for a window, so re-entering a detail page you just opened doesn't
   // re-fetch the dynamic hole and flash a skeleton every time. Fresh data still
   // arrives after the window / on a real change (the AcquiringPoller refreshes
   // mid-acquisition regardless).
   experimental: {
+    cpus: 2,
     staleTimes: { dynamic: 60, static: 300 },
     serverActions: {
       allowedOrigins: (process.env.MEDIA_TRACK_ALLOWED_ORIGINS ?? "")

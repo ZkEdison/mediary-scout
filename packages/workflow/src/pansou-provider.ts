@@ -16,6 +16,7 @@ import {
   PanSouRequestError,
   type SourceHealth,
 } from "./resource-source-health.js";
+import { rankByResourceQuality } from "./resource-quality.js";
 
 export interface PanSouFetchInit {
   method: "POST";
@@ -30,6 +31,15 @@ export interface PanSouFetchInit {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+
+/** Default number of /api/search polls per search (override: `PANSOU_MAX_SEARCH_ATTEMPTS`).
+ *  PanSou streams async-plugin results over consecutive calls; six polls at 2s cover
+ *  the observed convergence window without stalling the pre-agent phase for long. */
+export const DEFAULT_PANSOU_MAX_SEARCH_ATTEMPTS = 6;
+/** Default delay between polls in ms (override: `PANSOU_SEARCH_POLL_MS`). */
+export const DEFAULT_PANSOU_SEARCH_POLL_MS = 2000;
+export const PANSOU_MAX_SEARCH_ATTEMPTS_ENV = "PANSOU_MAX_SEARCH_ATTEMPTS";
+export const PANSOU_SEARCH_POLL_MS_ENV = "PANSOU_SEARCH_POLL_MS";
 
 /** PanSou searches in progress per server, across every provider in this process.
  *  One PanSou fans each search out to dozens of channels and starts answering 502
@@ -65,9 +75,11 @@ export interface PanSouResourceProviderOptions {
   baseURL: string;
   fetchJson?: PanSouFetchJson;
   now?: () => string;
-  /** How many times to re-query before treating the result set as complete. */
+  /** How many times to re-query before treating the result set as complete.
+   *  Takes precedence over `PANSOU_MAX_SEARCH_ATTEMPTS`; default 6. */
   maxSearchAttempts?: number;
-  /** Delay between completeness polls (ms). */
+  /** Delay between completeness polls (ms). Takes precedence over
+   *  `PANSOU_SEARCH_POLL_MS`; default 2000. */
   searchPollMs?: number;
   /** Injectable sleep (tests pass a no-op). */
   wait?: (ms: number) => Promise<void>;
@@ -76,6 +88,10 @@ export interface PanSouResourceProviderOptions {
   /** Restrict returned candidates to these link types (per-brand: a quark drive
    *  gets ["quark"], a 115 drive ["115","magnet"]). Undefined = no filter. */
   allowedTypes?: ResourceType[];
+  /** Environment source for `PANSOU_MAX_SEARCH_ATTEMPTS` / `PANSOU_SEARCH_POLL_MS`
+   *  (defaults to `process.env`). Injected explicitly by tests/CLI so env is read
+   *  at construction time, never frozen at module load. */
+  env?: NodeJS.ProcessEnv;
 }
 
 interface PanSouLinkFact {
@@ -86,6 +102,14 @@ interface PanSouLinkFact {
   url: string;
   password: string;
   datetime: string;
+}
+
+interface PanSouSearchRound {
+  facts: PanSouLinkFact[];
+  /** `data.total` as reported by PanSou, or null when the field is absent. */
+  reportedTotal: number | null;
+  /** How many raw entries `data.results` carried in this round. */
+  resultCount: number;
 }
 
 export class PanSouResourceProvider implements ResourceProvider {
@@ -102,21 +126,37 @@ export class PanSouResourceProvider implements ResourceProvider {
     this.baseURL = options.baseURL.replace(/\/+$/, "");
     this.fetchJson = options.fetchJson ?? defaultFetchJson;
     this.now = options.now ?? (() => new Date().toISOString());
-    this.maxSearchAttempts = options.maxSearchAttempts ?? 4;
-    this.searchPollMs = options.searchPollMs ?? 2500;
+    const env = options.env ?? process.env;
+    // Explicit options > env > defaults. Invalid values (0 attempts, negative,
+    // "abc") are ignored at each layer instead of producing a stuck/absurd loop.
+    this.maxSearchAttempts =
+      positiveIntegerOption(options.maxSearchAttempts) ??
+      positiveIntegerOption(env[PANSOU_MAX_SEARCH_ATTEMPTS_ENV]) ??
+      DEFAULT_PANSOU_MAX_SEARCH_ATTEMPTS;
+    this.searchPollMs =
+      nonNegativeIntegerOption(options.searchPollMs) ??
+      nonNegativeIntegerOption(env[PANSOU_SEARCH_POLL_MS_ENV]) ??
+      DEFAULT_PANSOU_SEARCH_POLL_MS;
     this.wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.allowedTypes = options.allowedTypes ? new Set(options.allowedTypes) : null;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
-  private async fetchFacts(keyword: string): Promise<PanSouLinkFact[]> {
+  private async fetchFacts(keyword: string): Promise<PanSouSearchRound> {
     const response = await this.fetchJson(`${this.baseURL}/api/search`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "User-Agent": "clawd-media-track/1.0",
       },
-      body: JSON.stringify({ kw: keyword, res: "all" }),
+      // PanSou /api/search (fish2018/pansou):
+      //   res:"all" -> include the raw `results` list (not only merged_by_type)
+      //   src:"all" -> Telegram channels + plugins (the server default; explicit
+      //                here so a future default change can't silently drop sources)
+      // `cloud_types` is deliberately omitted (= every cloud type); per-drive
+      // filtering happens locally via allowedTypes. The endpoint has no page
+      // parameter — streaming convergence is collected by polling in pollSearch.
+      body: JSON.stringify({ kw: keyword, res: "all", src: "all" }),
       timeoutMs: this.requestTimeoutMs,
     });
     // 两种「不是成功响应」必须区分,否则用户拿到错误的处置建议(Copilot 评审):
@@ -130,10 +170,18 @@ export class PanSouResourceProvider implements ResourceProvider {
     if (!isPanSouSuccessResponse(response)) {
       throw new PanSouProtocolError(`not a PanSou payload from ${this.baseURL}`);
     }
-    const facts = collectLinkFacts(response.data.results ?? []);
+    const results = response.data.results ?? [];
+    const facts = collectLinkFacts(results);
     // Per-brand filter: a quark drive only sees quark links; a 115 drive only
     // sees 115/magnet. Keeps a candidate set that its executor can actually transfer.
-    return this.allowedTypes ? facts.filter((fact) => this.allowedTypes!.has(fact.type)) : facts;
+    return {
+      facts: this.allowedTypes ? facts.filter((fact) => this.allowedTypes!.has(fact.type)) : facts,
+      reportedTotal:
+        typeof response.data.total === "number" && Number.isFinite(response.data.total)
+          ? response.data.total
+          : null,
+      resultCount: results.length,
+    };
   }
 
   async search(input: { keyword: string; workflowRunId?: string }): Promise<ResourceSnapshot> {
@@ -148,21 +196,31 @@ export class PanSouResourceProvider implements ResourceProvider {
     // magnets). Poll until the link count stops growing so the agent always
     // judges the COMPLETE evidence — never a partial slice (no 抢跑). Speed comes
     // from the agent issuing FEWER searches, not from cutting this short.
-    let facts: PanSouLinkFact[] = [];
+    //
+    // Rounds are merged as a UNION (deduped by normalized URL, then by
+    // title+source across rounds). A later round that is smaller — or a round
+    // that fails mid-poll — can therefore never discard facts already collected.
+    // A round that adds nothing new ends the loop (unless PanSou's own `total`
+    // says more results exist than it just returned: then keep polling until the
+    // attempt budget is spent, since there is no page parameter to advance).
+    const facts: PanSouLinkFact[] = [];
+    const seenUrls = new Set<string>();
+    const seenTitleSources = new Set<string>();
     let failure: unknown = null;
     for (let attempt = 0; attempt < this.maxSearchAttempts; attempt += 1) {
-      let next: PanSouLinkFact[];
+      let round: PanSouSearchRound;
       try {
-        next = await this.fetchFacts(input.keyword);
+        round = await this.fetchFacts(input.keyword);
       } catch (error) {
         // 只有「一条证据都没拿到」才算源不可用。中途失败但先前已有结果时,
         // 保留旧行为(保住已拿到的最完整集合)——那不是源挂了,是轮询被打断。
         failure = error;
         break;
       }
-      if (next.length > facts.length) {
-        facts = next;
-      } else if (attempt > 0) {
+      const added = mergeFactRound(facts, round.facts, seenUrls, seenTitleSources);
+      const upstreamReportsMore =
+        round.reportedTotal !== null && round.reportedTotal > round.resultCount;
+      if (attempt > 0 && added === 0 && !upstreamReportsMore) {
         break; // stabilized: no new links since the previous poll
       }
       if (attempt < this.maxSearchAttempts - 1) {
@@ -173,8 +231,12 @@ export class PanSouResourceProvider implements ResourceProvider {
       failure !== null && facts.length === 0
         ? { status: classifySourceFailure(failure), source: "pansou" }
         : { status: "healthy", source: "pansou" };
-    const snapshotId = createSnapshotId(input.keyword, facts, input.workflowRunId);
-    const candidates: ResourceCandidate[] = facts.map((fact, index) => ({
+    // Quality only reorders — every fact survives. Stable ties keep the merge
+    // order (earlier rounds first). Indexes are renumbered after the sort and
+    // candidate ids stay unique because they derive from snapshotId + position.
+    const rankedFacts = rankByResourceQuality(facts);
+    const snapshotId = createSnapshotId(input.keyword, rankedFacts, input.workflowRunId);
+    const candidates: ResourceCandidate[] = rankedFacts.map((fact, index) => ({
       id: `${snapshotId}_candidate_${index + 1}`,
       snapshotId,
       index,
@@ -207,7 +269,9 @@ export function createPanSouResourceProviderFromEnv(
   if (!baseURL) {
     throw new Error("PANSOU_BASE_URL is required to create PanSouResourceProvider");
   }
-  return new PanSouResourceProvider({ baseURL });
+  // Pass the same env through so PANSOU_* polling knobs come from the caller's
+  // environment object (not a possibly-different process.env).
+  return new PanSouResourceProvider({ baseURL, env });
 }
 
 async function defaultFetchJson(url: string, init: PanSouFetchInit): Promise<unknown> {
@@ -308,6 +372,91 @@ function collectLinkFacts(results: unknown[]): PanSouLinkFact[] {
   }
 
   return facts;
+}
+
+/** Positive integer from a numeric option or env string; invalid values -> undefined. */
+function positiveIntegerOption(value: unknown): number | undefined {
+  return integerOption(value, 1);
+}
+
+/** Non-negative integer from a numeric option or env string (0 = no poll delay). */
+function nonNegativeIntegerOption(value: unknown): number | undefined {
+  return integerOption(value, 0);
+}
+
+function integerOption(value: unknown, min: number): number | undefined {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value >= min ? value : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= min ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/** Dedupe key for a link URL: trim, lower-case scheme/host (via URL), drop the
+ *  fragment and trailing path slashes. Share codes on the path stay case-sensitive.
+ *  Magnets are compared case-insensitively (hex infohash / base32 are case-insensitive). */
+function normalizeFactUrl(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed === "") return "";
+  if (/^magnet:/i.test(trimmed)) return trimmed.toLowerCase();
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = "";
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    return `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
+/** Cross-round identity of one channel post: normalized title + source (channel). */
+function factTitleSourceKey(fact: PanSouLinkFact): string | null {
+  const title = fact.title.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  if (title === "") return null;
+  const source = fact.source.normalize("NFKC").trim().toLowerCase();
+  return `${source}\u0000${title}`;
+}
+
+/**
+ * Merge one poll round into the accumulated facts (union, never replace).
+ * Returns how many facts were newly added this round.
+ *
+ * Dedupe rules:
+ *  - normalized URL seen in this or an earlier round -> duplicate;
+ *  - title+source seen in an EARLIER round -> same post re-served with a variant
+ *    URL (or after a re-encode/rename), so it is skipped. The key is only checked
+ *    against earlier rounds, so a single post that legitimately lists several
+ *    distinct links (115 + magnet under one title/channel) keeps all of them.
+ *    A URL carried by such a skipped fact is still recorded as seen.
+ */
+function mergeFactRound(
+  target: PanSouLinkFact[],
+  incoming: readonly PanSouLinkFact[],
+  seenUrls: Set<string>,
+  seenTitleSources: Set<string>,
+): number {
+  let added = 0;
+  const roundTitleSources: string[] = [];
+  for (const fact of incoming) {
+    const urlKey = normalizeFactUrl(fact.url);
+    if (urlKey === "" || seenUrls.has(urlKey)) continue;
+    const titleSource = factTitleSourceKey(fact);
+    const knownPost = titleSource !== null && seenTitleSources.has(titleSource);
+    // Remember the URL even when the fact is skipped as a known post: a later
+    // round must not re-introduce a link an earlier round already returned.
+    seenUrls.add(urlKey);
+    if (knownPost) continue;
+    target.push(fact);
+    added += 1;
+    if (titleSource !== null) roundTitleSources.push(titleSource);
+  }
+  for (const key of roundTitleSources) seenTitleSources.add(key);
+  return added;
 }
 
 /** Classify one upstream link by its URL SHAPE.

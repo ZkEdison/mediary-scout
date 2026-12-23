@@ -33,4 +33,14 @@ describe("getSearchRecipe", () => {
     expect(movie).toContain("CHS-ENG"); // recognize 中字 by reading the release name
     expect(movie).toContain("别把"); // do NOT append 中字/国语/双语/字幕 markers (cut recall)
   });
+
+  it("every recipe carries the conservative fallback: official alias/English name only when bare-title recall is still short", () => {
+    for (const profile of SEARCH_PROFILES) {
+      const text = getSearchRecipe(profile);
+      expect(text).toContain("裸标题召回不足才兜底");
+      expect(text).toMatch(/官方别名|官方英文名|罗马音|繁体译名/);
+      // Fallback still never stuffs quality/subtitle/year words into the keyword.
+      expect(text).toMatch(/仍不拼画质\/字幕\/年份词/);
+    }
+  });
 });

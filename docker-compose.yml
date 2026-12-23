@@ -104,6 +104,12 @@ services:
       MEDIA_TRACK_DEMO_SEED: "0"
       # 本地持久化数据目录（六盘统一外挂字幕等存放在命名卷 mediary-data 中，升级重建不丢）。
       MEDIA_TRACK_DATA_DIR: /app/data
+      # STRM + 字幕导出目录（容器内路径）。通过下面的 bind mount 暴露给飞牛影视等媒体库：
+      # 在 .env 里把 MEDIA_TRACK_STRM_HOST_DIR 设成飞牛上媒体库可读取的宿主机目录。
+      MEDIA_TRACK_STRM_DIR: /app/strm
+      # 写进 .strm 的站点地址。飞牛影视/播放器要能访问它；留空时使用当前请求的 origin。
+      # 例：MEDIA_TRACK_PUBLIC_BASE_URL=http://192.168.1.10:3000
+      MEDIA_TRACK_PUBLIC_BASE_URL: ${MEDIA_TRACK_PUBLIC_BASE_URL:-}
       # 隧道 token 也给 web:设置页「远程访问」用它作实例身份，向 Mediary Connect
       # 报到查状态(仅发 Bearer 头做存活探针,不回传任何端点信息)。不传的话已开通
       # 的实例会把自己显示成「未开通」。cloudflared 那边同样需要它,两处读同一个
@@ -122,6 +128,9 @@ services:
     volumes:
       - updater-state:/updater-state:ro
       - mediary-data:/app/data
+      # 飞牛 OS：把 STRM 输出目录 bind mount 到宿主机媒体目录，供飞牛影视直接扫描。
+      # 宿主机路径在 .env 的 MEDIA_TRACK_STRM_HOST_DIR 里设置（默认 ./strm）。
+      - ${MEDIA_TRACK_STRM_HOST_DIR:-./strm}:/app/strm
     # Host port configurable (WEB_PORT) in case 3000 is taken on the host.
     ports:
       - "${WEB_PORT:-3000}:3000"

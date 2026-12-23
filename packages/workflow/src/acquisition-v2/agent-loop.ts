@@ -184,7 +184,7 @@ export function buildSandboxToolSet(
     },
     inspectTargetDir: {
       description:
-        "Read-only ground truth for what has landed. Pass `season` to see that season's directory (so you know what it already holds before moving/deduping); omit it to see all target seasons at once. Multi-season tasks: check each season here.",
+        "Read-only ground truth for what has landed. Call this BEFORE searching or transferring: any episode video already in its season directory (or a film already in the movie directory) is already obtained — reuse it with markObtained instead of re-acquiring. Pass `season` to see that season's directory (so you know what it already holds before moving/deduping); omit it to see all target seasons at once. Multi-season tasks: check each season here. After new files land, read it again to dedup duplicate versions of the same episode/film.",
       inputSchema: z.object({ season: z.number().int().positive().optional() }),
       execute: (args: { season?: number }) => asEvidence(() => sandbox.inspectTargetDir(args)),
     },
@@ -238,6 +238,7 @@ export function buildSandboxToolSet(
     markObtained: {
       description:
         "Your FINAL action: declare the episode codes you have obtained (e.g. [\"S01E13\"], or [\"MOVIE\"] for a film). Do this LAST — only after you have moved the files into the target dir, flattened the wrapper, and confirmed from your inspect that the real films are in place. Pure agent judgment: no fileId, the system does not re-read to second-guess you. MOVIE last-resort fallback: if you landed a raw-name match of the correct film WITHOUT a confirmed 中文 sub track (中字 budget exhausted), pass subtitleFallback:true so the system flags 可能无中文字幕." +
+        " Reuse existing files: an episode/film already present in its target directory (from inspectTargetDir) counts — mark its code from that evidence without searching or transferring it again." +
         // `?.` like the replace tools below: partial test doubles typed as TaskSandbox.
         (sandbox.hasReplace?.()
           ? " User request run: not the last call — reportReplacement for the requested episodes, then finish, come after it."

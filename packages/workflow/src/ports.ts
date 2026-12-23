@@ -87,6 +87,16 @@ export interface AcquisitionDriveContext {
   space: DriveSpaceInfo | null;
 }
 
+/** One immediate child (file or sub-directory) of a cloud-drive directory, as
+ *  reported by a single read-only listing. `sizeBytes` is omitted/0 for folders. */
+export interface DriveDirectoryEntry {
+  id: string;
+  name: string;
+  isDir: boolean;
+  /** File size in bytes; folders omit it (or report 0). */
+  sizeBytes?: number;
+}
+
 export interface StorageExecutor {
   /** Query the drive's total and used space in bytes. `totalBytes - usedBytes` may
    *  be negative when a drive is over-quota (e.g. expired SVIP). Returns null on a
@@ -120,6 +130,19 @@ export interface StorageExecutor {
   listChildDirectories(directoryId: string): Promise<Array<{ id: string; name: string }>>;
   /** Move files (by provider file id) into a target directory inside the write scope. */
   moveFiles(input: { fileIds: string[]; targetDirectoryId: string }): Promise<{ moved: string[] }>;
+  /**
+   * One-level, read-only listing of a directory's immediate children (BOTH files
+   * and sub-directories) for the full-account drive index.
+   *
+   * Unlike listTree/listVideoFiles/listSubdirectories this NEVER recurses, so it is
+   * safe (and intended) on the account root (`"0"` for 115), on library roots and on
+   * any other directory — it does NOT weaken the recursive-listing protection of
+   * `listTree`/`listVideoFiles`. Implementations still route every call through the
+   * brand's API guard / call accounting; the drive-index scanner adds its own
+   * pacing. Optional: only the 115 executor implements it today; callers skip
+   * drives whose executor omits it.
+   */
+  listDirectoryEntries?(directoryId: string): Promise<DriveDirectoryEntry[]>;
   /** Cumulative 115 API calls made so far — feeds the per-step trace AND the agent
    *  loop's budget soft-warning. Optional: only the real 115 executor implements it;
    *  fakes/sims omit it. */

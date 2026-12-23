@@ -305,6 +305,15 @@ export class Pan115CookieClient implements Pan115StorageApi {
     return actionResultFromResponse(response);
   }
 
+  /** Rename several files/folders in one 115 batch call. */
+  async renameFiles(input: ReadonlyArray<{ fileId: string; newName: string }>): Promise<Pan115ActionResult> {
+    const response = await this.postForm(
+      `${PAN115_WEBAPI_BASE_URL}/files/batch_rename`,
+      input.map((item) => [`files_new_name[${item.fileId}]`, item.newName]),
+    );
+    return actionResultFromResponse(response);
+  }
+
   /** Query total and used storage capacity (`GET /user/space`). */
   async getSpace(): Promise<{ totalBytes: number; usedBytes: number } | null> {
     const response = await this.fetchJson(`${PAN115_WEBAPI_BASE_URL}/user/space`, {

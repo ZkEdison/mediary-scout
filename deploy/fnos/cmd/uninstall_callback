@@ -1,0 +1,6 @@
+#!/bin/bash
+# Called after uninstall. Keep all user data: data lives under TRIM_PKGVAR or
+# an explicitly chosen directory and is never removed automatically. Manual
+# cleanup instructions are in docs/fnos-fpk.md; verify the exact paths first.
+set -u
+exit 0

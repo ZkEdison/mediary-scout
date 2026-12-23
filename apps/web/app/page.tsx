@@ -11,8 +11,8 @@ import { RememberQuery } from "../components/search-memory";
 import { SearchForm } from "../components/search-form";
 import { SeasonRequestMenu } from "../components/season-request-menu";
 import { TrendingRow } from "../components/trending-row";
-import { ConnectNoticeBanner } from "../components/connect-notice-banner";
 import { GitHubNameplate } from "../components/github-nameplate";
+import { normalizeRankPlatform, type RankPlatform } from "../lib/platform-rankings";
 import type { TrendingKind } from "../lib/trending";
 import { getSearchView } from "../lib/search-page";
 import { tmdbImageUrl } from "../lib/tmdb-image-url";
@@ -23,8 +23,6 @@ import {
   getRegisteredDriveCount,
   getWorkflowRepository,
 } from "../lib/workflow-runtime";
-import { resolveConnectNoticeConditions } from "../lib/connect-notice-server";
-import { shouldShowConnectNotice } from "../lib/connect-notice";
 import { showHref } from "@media-track/workflow";
 import type { SearchCandidateCard, TrackedSeasonState } from "@media-track/workflow";
 
@@ -90,25 +88,19 @@ async function HomeSurface({
   const trendingParam = stringParam(params.trending);
   const activeTrending: TrendingKind =
     trendingParam === "tv" ? "tv" : trendingParam === "anime" ? "anime" : "movie";
+  // 平台热榜：?rank=tmdb|iqiyi|youku|tencent|netflix，缺省/非法值 → tmdb（旧链接行为不变）。
+  const activeRank: RankPlatform = normalizeRankPlatform(stringParam(params.rank));
   // Tree model: keep searches inside the ACTIVE workspace so an acquisition lands
   // on the drive you're viewing — not silently on the primary drive. Root route
   // (no storageId) posts to "/" as before.
   const basePath = workspaceBasePath(storageId);
   const driveCount = await getRegisteredDriveCount();
 
-  // Connect notice: only on the root home page (no storageId), only on search tab
-  const connectConditions = await resolveConnectNoticeConditions();
-  const showConnectNotice =
-    !storageId && activeTab === "search" && shouldShowConnectNotice(connectConditions);
-
   return (
     <div className="app-shell">
       <AppSidebar active={activeTab} searchQuery={query} basePath={basePath} activeStorageId={storageId} />
 
       <main className="main product-main">
-        {showConnectNotice ? (
-          <ConnectNoticeBanner hasTunnelToken={connectConditions.hasTunnelToken} />
-        ) : null}
         {activeTab === "search" ? (
           <section className="search-surface">
             <RememberQuery query={query} basePath={basePath} />
@@ -129,6 +121,7 @@ async function HomeSurface({
                 query={query}
                 storageId={storageId}
                 activeTrending={activeTrending}
+                activeRank={activeRank}
                 basePath={basePath}
               />
             </Suspense>
@@ -151,11 +144,13 @@ async function SearchResults({
   query,
   storageId,
   activeTrending,
+  activeRank,
   basePath,
 }: {
   query: string;
   storageId?: string | undefined;
   activeTrending: TrendingKind;
+  activeRank: RankPlatform;
   basePath: string;
 }) {
   const searchView = await getSearchView(query, storageId);
@@ -191,7 +186,11 @@ async function SearchResults({
     <>
       {inProgress.length > 0 ? <AcquiringPoller /> : null}
       {searchView.state === "empty" ? (
-        <TrendingRow activeKind={activeTrending} basePath={basePath} />
+        <TrendingRow
+          activeKind={activeTrending}
+          activePlatform={activeRank}
+          basePath={basePath}
+        />
       ) : searchView.state === "provider_error" ? (
         // Every TMDB access (direct + proxy) is unreachable from this deployment —
         // a GFW-blocked network without a proxy (issue #134). Degrade with

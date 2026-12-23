@@ -1,0 +1,6 @@
+#!/bin/bash
+# Called before a configuration change. This test package intentionally has no
+# post-install config wizard, so there is nothing to prepare. Path/port safety
+# was already enforced by install_callback and is re-checked by `main start`.
+set -u
+exit 0

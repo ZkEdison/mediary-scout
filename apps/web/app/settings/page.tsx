@@ -1,18 +1,24 @@
 import { driveConnectionBadge } from "../../lib/settings-badge";
 import { maskProviderUid } from "../../lib/mask-provider-uid";
-import { resolveRequestOrigin } from "../../lib/request-origin";
 import { connection } from "next/server";
 import { headers } from "next/headers";
 import { Suspense } from "react";
-import { Bell, Bot, Cable, CalendarClock, Clapperboard, ExternalLink, Gauge, KeyRound, Languages, Radio, RefreshCw, ShieldCheck, Subtitles, TriangleAlert, Tv, Users } from "lucide-react";
+import { Bell, Bot, Cable, CalendarClock, Clapperboard, ExternalLink, FolderSearch, Gauge, KeyRound, Languages, Radio, RefreshCw, ShieldCheck, Subtitles, TriangleAlert, Users } from "lucide-react";
 import { AppSidebar } from "../../components/app-sidebar";
 import { AddDriveBrandTabs } from "../../components/add-drive-brand-tabs";
 import { TestConnectionButton } from "../../components/test-connection-button";
 import { UnbindStorageButton } from "../../components/unbind-storage-button";
 import { PushNotificationForm } from "../../components/push-notification-form";
 import { MediaServerRefreshForm } from "../../components/media-server-refresh-form";
-import { VirtualEmbyPanel } from "../../components/virtual-emby-panel";
-import { getVirtualEmbyBackfillStatus } from "../../lib/virtual-emby-backfill-runner";
+import { StrmExportPanel } from "../../components/strm-export-panel";
+import { DriveIndexPanel } from "../../components/drive-index-panel";
+import { listDriveIndexOverview } from "../../lib/drive-index-sync";
+import {
+  countStrmLibrary,
+  getStrmOutputDirForDisplay,
+  readStrmExportSummary,
+  resolveStrmPublicBaseUrl,
+} from "../../lib/strm-export";
 import { PreferredLanguageForm } from "../../components/preferred-language-form";
 import { SelectionPreferenceForm } from "../../components/selection-preference-form";
 import { LlmConfigForm } from "../../components/llm-config-form";
@@ -40,6 +46,7 @@ import { SettingsTabs } from "../../components/settings-tabs";
 import { PasswordChangeForm } from "../../components/password-change-form";
 import { AccountAdminPanel } from "../../components/account-admin-panel";
 import { RemoteAccessSection } from "../../components/settings/remote-access-section";
+import { AliyunSourceSection } from "../../components/aliyun-source-section";
 import { UpdateSection } from "../../components/settings/update-section";
 import { GitHubNameplate } from "../../components/github-nameplate";
 import { SettingsActionInbox } from "../../components/settings-action-inbox";
@@ -54,7 +61,6 @@ import {
   getCurrentAccountId,
   getCurrentAccountSummary,
   isMultiUserEnabled,
-  isRemoteRequest,
   listManagedAccounts,
   getDailySweepTimes,
   getPatrolConcurrency,
@@ -93,14 +99,12 @@ import {
 import {
   brandSupportsProwlarr,
   brandsSupportingProwlarr,
-  ensureVirtualEmbyToken,
+  ensureStrmAccessToken,
   formatDriveSpaceSummary,
   FREE_LLM_PRESET,
-  loadVirtualEmbySettingsSummary,
   getStorageBrand,
   isFreeLlmPreset,
   isRegisteredStorageProvider,
-  isVirtualEmbyEnabled,
   MEDIA_SERVER_SETTING_KEYS,
   parseMediaServerDelaySeconds,
   resolveInitialSelectionPreferenceText,
@@ -164,6 +168,15 @@ export default function SettingsPage({
                   <Suspense fallback={<div className="skeleton skeleton-heading" />}>
                     <SubtitleSourceSection />
                   </Suspense>
+                  <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+                    <StrmExportSection />
+                  </Suspense>
+                  <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+                    <DriveIndexSection />
+                  </Suspense>
+                  <Suspense fallback={<div className="skeleton skeleton-heading" />}>
+                    <AliyunSourceSection />
+                  </Suspense>
                 </>
               }
               preferences={
@@ -178,9 +191,6 @@ export default function SettingsPage({
               }
               patrol={
                 <>
-                  <Suspense fallback={<div className="skeleton skeleton-heading" />}>
-                    <VirtualEmbySection />
-                  </Suspense>
                   <Suspense fallback={<div className="skeleton skeleton-heading" />}>
                     <DailySweepSection />
                   </Suspense>
@@ -705,7 +715,7 @@ async function SubtitleSourceSection() {
         details={
           <>
             <p>
-              外挂中文字幕来源：assrt.net（伪射手）有免费官方 API，agent 获取非国产剧集/电影时会自动搜字幕候选，直接下载（支持自动解压 .zip 字幕包并将 GB18030/UTF-16 转码为 UTF-8）保存到服务端本地持久化卷，六大网盘（115 / 夸克 / UC / 光鸭 / 123 / 天翼）全部通用、不消耗网盘 API 与离线配额，虚拟 Emby 播放时直接加载。你也可以在任意已追踪影视的详情页手动搜索导入或上传本地字幕。免费申请 Token，留空将关闭自动与手动伪射手搜索导入（详情页本地上传字幕始终可用）。国产内容原生中文对白，不需要此功能。
+              外挂中文字幕来源：assrt.net（伪射手）有免费官方 API，agent 获取非国产剧集/电影时会自动搜字幕候选，直接下载（支持自动解压 .zip 字幕包并将 GB18030/UTF-16 转码为 UTF-8）保存到服务端本地持久化卷，六大网盘（115 / 夸克 / UC / 光鸭 / 123 / 天翼）全部通用、不消耗网盘 API 与离线配额，STRM 导出时会复制到 .strm 同目录供播放器直接加载。你也可以在任意已追踪影视的详情页手动搜索导入或上传本地字幕。免费申请 Token，留空将关闭自动与手动伪射手搜索导入（详情页本地上传字幕始终可用）。国产内容原生中文对白，不需要此功能。
             </p>
             <p>
               了解 assrt.net{" "}
@@ -930,7 +940,7 @@ async function PushNotificationSection() {
   );
 }
 
-async function VirtualEmbySection() {
+async function StrmExportSection() {
   await connection();
   const [accountId, isOwner, hdrs] = await Promise.all([
     getCurrentAccountId(),
@@ -939,51 +949,71 @@ async function VirtualEmbySection() {
   ]);
   if (!accountId || accountId === "acct_unauthenticated") return null;
   const repository = getWorkflowRepository();
-  const isRemote = isRemoteRequest(hdrs);
-  const [enabled, account, summaryState, initialBackfillStatus] = await Promise.all([
-    isVirtualEmbyEnabled(repository),
-    repository.getAccountById(accountId),
-    loadVirtualEmbySettingsSummary(repository, accountId, { allowProxyStreams: !isRemote })
-      .then((value) => ({ value, error: false }))
-      .catch(() => ({
-        value: { movies: 0, series: 0, episodes: 0, unindexedSeasons: 0 },
-        error: true,
-      })),
-    getVirtualEmbyBackfillStatus(accountId).catch(() => undefined),
+  const baseUrl = resolveStrmPublicBaseUrl({ requestHeaders: hdrs });
+  const outputDir = getStrmOutputDirForDisplay();
+  const [token, lastExport, library] = await Promise.all([
+    isOwner ? ensureStrmAccessToken(repository, accountId) : Promise.resolve(""),
+    readStrmExportSummary(repository, accountId),
+    countStrmLibrary(repository, accountId),
   ]);
-  const counts = {
-    movies: summaryState.value.movies,
-    series: summaryState.value.series,
-    episodes: summaryState.value.episodes,
-  };
-  const token = enabled ? await ensureVirtualEmbyToken(repository, accountId) : "";
-  const initialServerUrl = resolveRequestOrigin(hdrs);
 
   return (
-    <section id="virtual-emby" className="panel" style={{ maxWidth: 720 }}>
+    <section id="strm-export" className="panel" style={{ maxWidth: 720 }}>
       <div className="panel-header">
         <div>
           <h2 className="panel-title">
-            <Tv size={16} aria-hidden style={{ verticalAlign: "-2px", marginRight: 8 }} />
-            内置虚拟 Emby 服务（零扫库直播）
+            <Clapperboard size={16} aria-hidden style={{ verticalAlign: "-2px", marginRight: 8 }} />
+            STRM + 字幕导出
           </h2>
           <p className="panel-note">
-            直接把已连接的网盘聚合成一台 Emby 服务器：网易爆米花 / Infuse / Yamby / AfuseKt 连上即看，免挂载、免 STRM、免扫库
+            为当前账号已获得的电影 / 剧集生成 .strm 播放文件与同目录本地字幕，供飞牛影视 / Infuse / Kodi
+            等媒体库读取（已替代原内置虚拟 Emby 服务）
           </p>
         </div>
       </div>
-      <VirtualEmbyPanel
-        initialEnabled={enabled}
-        initialServerUrl={initialServerUrl}
-        username={account?.username ?? "default"}
+      <StrmExportPanel
+        outputDir={outputDir}
+        baseUrl={baseUrl}
         initialToken={token}
         isOwner={isOwner}
-        isRemote={isRemote}
-        counts={counts}
-        unindexedSeasons={summaryState.value.unindexedSeasons}
-        unindexedCountError={summaryState.error}
-        initialBackfillStatus={initialBackfillStatus}
+        initialLastExport={lastExport}
+        library={library}
       />
+    </section>
+  );
+}
+
+/**
+ * 「115 文件索引」区块：展示每日 03:30（北京时间）全量只读索引的状态/进度/统计与
+ * 最近一次 run、退避/错误信息；站主可点「立即同步」（Server Action 会再次校验 owner）。
+ * 索引调度在后台 worker 的 async loop 里跑，这里只读 overview，不触发扫描。
+ * 非站主只看自己账号的网盘；站主看全部账号（调度器本来就会扫全部账号的 115）。
+ */
+async function DriveIndexSection() {
+  await connection();
+  const [accountId, isOwner] = await Promise.all([getCurrentAccountId(), resolveCurrentIsOwner()]);
+  if (!accountId || accountId === "acct_unauthenticated") return null;
+  const repository = getWorkflowRepository();
+  const overview = await listDriveIndexOverview({
+    repository,
+    ...(isOwner ? {} : { accountId }),
+  });
+
+  return (
+    <section id="drive-index" className="panel" style={{ maxWidth: 720, marginTop: 24 }}>
+      <div className="panel-header">
+        <div>
+          <h2 className="panel-title">
+            <FolderSearch size={16} aria-hidden style={{ verticalAlign: "-2px", marginRight: 8 }} />
+            115 文件索引
+          </h2>
+          <p className="panel-note">
+            每日 {overview.scheduleTime}（北京时间）自动对全部账号的 115 网盘做一次只读全量扫描，记录目录 / 文件 /
+            视频 / 字幕元数据（不下载、不改动文件）；中断后按退避时间断点续扫，手动「立即同步」也不会绕过 115 限频
+          </p>
+        </div>
+      </div>
+      <DriveIndexPanel overview={overview} isOwner={isOwner} />
     </section>
   );
 }

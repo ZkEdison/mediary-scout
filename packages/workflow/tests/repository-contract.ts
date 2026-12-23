@@ -6,6 +6,7 @@ import {
   type WorkflowRepository,
 } from "../src/repository.js";
 import type { Account } from "../src/account-credentials.js";
+import type { DriveIndexEntry, DriveIndexRun } from "../src/drive-index.js";
 import type { TransferAttempt } from "../src/domain.js";
 import { workflowPersistenceFixture } from "./workflow-fixtures.js";
 import { queueReplaceRequest } from "../src/replace-request.js";
@@ -2993,6 +2994,508 @@ export function runRepositoryContract(name: string, harness: RepoHarness): void 
         });
         // Must scope-filter FIRST: return cs_A's run, not the newer cs_B run (and not null).
         expect(found?.workflowRun.id).toBe("run_fa_A");
+      });
+    });
+
+    describe("drive index", () => {
+      const T0 = "2026-10-01T00:00:00.000Z";
+      const T1 = "2026-10-01T01:00:00.000Z";
+      const T2 = "2026-10-01T02:00:00.000Z";
+      const account = "acct_idx";
+      const storage = "cs_idx_a";
+
+      const entry = (
+        overrides: Partial<DriveIndexEntry> & Pick<DriveIndexEntry, "fileId" | "name" | "path">,
+      ): DriveIndexEntry => ({
+        accountId: account,
+        storageId: storage,
+        parentId: "0",
+        isDir: false,
+        sizeBytes: 0,
+        ext: "",
+        isVideo: false,
+        isSubtitle: false,
+        episodeCode: null,
+        firstSeenAt: T0,
+        lastSeenAt: T0,
+        lastSyncRunId: "run_a",
+        missingAt: null,
+        ...overrides,
+      });
+
+      const run = (
+        overrides: Partial<DriveIndexRun> & Pick<DriveIndexRun, "id" | "storageId">,
+      ): DriveIndexRun => ({
+        accountId: account,
+        status: "running",
+        startedAt: T0,
+        updatedAt: T0,
+        finishedAt: null,
+        scannedDirs: 1,
+        scannedFiles: 2,
+        apiCalls: 1,
+        error: null,
+        pauseReason: null,
+        backoffUntil: null,
+        consecutivePauses: 0,
+        missingMarked: 0,
+        missingMarkedAt: null,
+        maxDepth: 64,
+        queue: [{ id: "0", path: "", parentId: null, depth: 0 }],
+        ...overrides,
+      });
+
+      it("creates, updates, fetches and lists runs newest-first with filters", async () => {
+        const repo = await fresh();
+        const r1 = run({ id: "run_a", storageId: storage, startedAt: T0, updatedAt: T0 });
+        const pausedQueue = [{ id: "dir_1", path: "Movies", parentId: "0", depth: 1 }];
+        const r2 = run({
+          id: "run_b",
+          storageId: storage,
+          startedAt: T1,
+          updatedAt: T1,
+          status: "paused",
+          error: "PAN115_RATE_LIMIT: 请求过于频繁",
+          pauseReason: "risk_control",
+          backoffUntil: T2,
+          consecutivePauses: 1,
+          scannedDirs: 3,
+          scannedFiles: 9,
+          apiCalls: 4,
+          queue: pausedQueue,
+        });
+        const other = run({
+          id: "run_other",
+          storageId: "cs_other",
+          accountId: "acct_other",
+          startedAt: T2,
+          updatedAt: T2,
+        });
+        await repo.createDriveIndexRun(r1);
+        await repo.createDriveIndexRun(r2);
+        await repo.createDriveIndexRun(other);
+
+        expect(await repo.getDriveIndexRun("run_a")).toEqual(r1);
+        expect(await repo.getDriveIndexRun("run_b")).toEqual(r2);
+        expect(await repo.getDriveIndexRun("missing_run")).toBeNull();
+        await expect(repo.createDriveIndexRun(r1)).rejects.toThrow();
+
+        expect((await repo.getLatestDriveIndexRun())?.id).toBe("run_other");
+        expect((await repo.getLatestDriveIndexRun({ accountId: account }))?.id).toBe("run_b");
+        expect((await repo.getLatestDriveIndexRun({ storageId: storage }))?.id).toBe("run_b");
+        expect((await repo.getLatestDriveIndexRun({ storageId: storage, status: "running" }))?.id).toBe(
+          "run_a",
+        );
+        expect((await repo.getLatestDriveIndexRun({ storageId: storage, status: "paused" }))?.id).toBe(
+          "run_b",
+        );
+        expect(await repo.getLatestDriveIndexRun({ storageId: "cs_none" })).toBeNull();
+
+        expect((await repo.listDriveIndexRuns({ storageId: storage })).map((r) => r.id)).toEqual([
+          "run_b",
+          "run_a",
+        ]);
+        expect((await repo.listDriveIndexRuns({ accountId: account, limit: 1 })).map((r) => r.id)).toEqual([
+          "run_b",
+        ]);
+        expect((await repo.listDriveIndexRuns()).map((r) => r.id)).toEqual([
+          "run_other",
+          "run_b",
+          "run_a",
+        ]);
+
+        const completed: DriveIndexRun = {
+          ...r1,
+          status: "completed",
+          updatedAt: T2,
+          finishedAt: T2,
+          scannedDirs: 7,
+          scannedFiles: 21,
+          apiCalls: 8,
+          missingMarked: 3,
+          missingMarkedAt: T2,
+          queue: [],
+        };
+        expect(await repo.updateDriveIndexRun(completed)).toBe(true);
+        expect(await repo.getDriveIndexRun("run_a")).toEqual(completed);
+        // Latest is still ordered by startedAt: run_b started after run_a.
+        expect((await repo.getLatestDriveIndexRun({ storageId: storage }))?.id).toBe("run_b");
+        expect((await repo.getLatestDriveIndexRun({ storageId: storage, status: "completed" }))?.id).toBe(
+          "run_a",
+        );
+
+        // Unknown run ids never upsert.
+        expect(
+          await repo.updateDriveIndexRun(run({ id: "run_ghost", storageId: "cs_ghost", queue: [] })),
+        ).toBe(false);
+        expect(await repo.getDriveIndexRun("run_ghost")).toBeNull();
+      });
+
+      it("upserts entries, queries by parent/path/name, and keeps firstSeenAt on re-see", async () => {
+        const repo = await fresh();
+        const entries: DriveIndexEntry[] = [
+          entry({ fileId: "dir_movies", name: "Movies", path: "Movies", isDir: true }),
+          entry({
+            fileId: "dir_inception",
+            name: "Inception (2010)",
+            path: "Movies/Inception (2010)",
+            parentId: "dir_movies",
+            isDir: true,
+          }),
+          entry({
+            fileId: "f_mkv",
+            name: "Inception.2010.1080p.mkv",
+            path: "Movies/Inception (2010)/Inception.2010.1080p.mkv",
+            parentId: "dir_inception",
+            ext: "mkv",
+            isVideo: true,
+            sizeBytes: 2_000_000_000,
+          }),
+          entry({
+            fileId: "f_srt",
+            name: "Inception.2010.chs.srt",
+            path: "Movies/Inception (2010)/Inception.2010.chs.srt",
+            parentId: "dir_inception",
+            ext: "srt",
+            isSubtitle: true,
+            sizeBytes: 50_000,
+          }),
+          entry({ fileId: "dir_tv", name: "TV", path: "TV", isDir: true }),
+          entry({
+            fileId: "dir_show",
+            name: "Show",
+            path: "TV/Show",
+            parentId: "dir_tv",
+            isDir: true,
+          }),
+          entry({
+            fileId: "f_tv1",
+            name: "Show.S01E01.mp4",
+            path: "TV/Show/Show.S01E01.mp4",
+            parentId: "dir_show",
+            ext: "mp4",
+            isVideo: true,
+            episodeCode: "S01E01",
+            sizeBytes: 500_000_000,
+          }),
+          entry({
+            fileId: "f_tv2",
+            name: "Show.S01E02.mkv",
+            path: "TV/Show/Show.S01E02.mkv",
+            parentId: "dir_show",
+            ext: "mkv",
+            isVideo: true,
+            episodeCode: "S01E02",
+            sizeBytes: 1_000_000_000,
+          }),
+          entry({
+            fileId: "f_txt",
+            name: "readme.txt",
+            path: "readme.txt",
+            ext: "txt",
+            sizeBytes: 120,
+          }),
+        ];
+        expect(await repo.upsertDriveIndexEntries([])).toBe(0);
+        expect(await repo.upsertDriveIndexEntries(entries)).toBe(9);
+
+        expect(await repo.getDriveIndexStats(storage)).toEqual({
+          storageId: storage,
+          total: 9,
+          files: 5,
+          directories: 4,
+          videos: 3,
+          subtitles: 1,
+          missing: 0,
+          missingFiles: 0,
+          presentFiles: 5,
+          presentSizeBytes: 3_500_050_120,
+          lastSeenAt: T0,
+        });
+        expect(await repo.getDriveIndexStats("cs_empty")).toEqual({
+          storageId: "cs_empty",
+          total: 0,
+          files: 0,
+          directories: 0,
+          videos: 0,
+          subtitles: 0,
+          missing: 0,
+          missingFiles: 0,
+          presentFiles: 0,
+          presentSizeBytes: 0,
+          lastSeenAt: null,
+        });
+
+        const all = await repo.listDriveIndexEntries({ storageId: storage });
+        expect(all.map((e) => e.fileId)).toEqual([
+          "dir_movies",
+          "dir_inception",
+          "dir_tv",
+          "dir_show",
+          "f_mkv",
+          "f_srt",
+          "f_tv1",
+          "f_tv2",
+          "f_txt",
+        ]);
+        expect(all[0]).toEqual(entries[0]);
+
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, parentId: "dir_inception" })).map(
+            (e) => e.fileId,
+          ),
+        ).toEqual(["f_mkv", "f_srt"]);
+        expect(
+          (
+            await repo.listDriveIndexEntries({
+              storageId: storage,
+              path: "Movies/Inception (2010)/Inception.2010.1080p.mkv",
+            })
+          ).map((e) => e.fileId),
+        ).toEqual(["f_mkv"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, pathPrefix: "TV" })).map((e) => e.fileId),
+        ).toEqual(["dir_tv", "dir_show", "f_tv1", "f_tv2"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, pathPrefix: "TV/Show/" })).map(
+            (e) => e.fileId,
+          ),
+        ).toEqual(["dir_show", "f_tv1", "f_tv2"]);
+        // Segment-aware: "T" must not match "TV".
+        expect(await repo.listDriveIndexEntries({ storageId: storage, pathPrefix: "T" })).toEqual([]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, name: "Inception.2010.1080p.mkv" })).map(
+            (e) => e.fileId,
+          ),
+        ).toEqual(["f_mkv"]);
+        // Case-insensitive substring; LIKE wildcards in the term are literal.
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, nameContains: "INCEPTION" })).map(
+            (e) => e.fileId,
+          ),
+        ).toEqual(["dir_inception", "f_mkv", "f_srt"]);
+        expect(await repo.listDriveIndexEntries({ storageId: storage, nameContains: "%" })).toEqual([]);
+        expect(await repo.listDriveIndexEntries({ storageId: storage, nameContains: "_" })).toEqual([]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, nameContains: "show.s01e0" })).map(
+            (e) => e.fileId,
+          ),
+        ).toEqual(["f_tv1", "f_tv2"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, ext: ".MKV" })).map((e) => e.fileId),
+        ).toEqual(["f_mkv", "f_tv2"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, isVideo: true })).map((e) => e.fileId),
+        ).toEqual(["f_mkv", "f_tv1", "f_tv2"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, isSubtitle: true })).map((e) => e.fileId),
+        ).toEqual(["f_srt"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: storage, isDir: true })).map((e) => e.fileId),
+        ).toEqual(["dir_movies", "dir_inception", "dir_tv", "dir_show"]);
+        expect(
+          (
+            await repo.listDriveIndexEntries({ storageId: storage, limit: 2, offset: 1 })
+          ).map((e) => e.fileId),
+        ).toEqual(["dir_inception", "dir_tv"]);
+        expect(await repo.listDriveIndexEntries({ storageId: "cs_other" })).toEqual([]);
+
+        // Re-seeing a file under a new name/path updates it in place; the ORIGINAL
+        // firstSeenAt is preserved even if the caller passes a newer one.
+        const renamed: DriveIndexEntry = {
+          ...entries[2]!,
+          name: "Inception.2010.2160p.mkv",
+          path: "Movies/Inception (2010)/Inception.2010.2160p.mkv",
+          sizeBytes: 4_000_000_000,
+          firstSeenAt: T2,
+          lastSeenAt: T1,
+          lastSyncRunId: "run_b",
+        };
+        expect(await repo.upsertDriveIndexEntries([renamed])).toBe(1);
+        const renamedRows = await repo.listDriveIndexEntries({
+          storageId: storage,
+          path: renamed.path,
+        });
+        expect(renamedRows).toHaveLength(1);
+        expect(renamedRows[0]).toMatchObject({
+          fileId: "f_mkv",
+          name: "Inception.2010.2160p.mkv",
+          sizeBytes: 4_000_000_000,
+          firstSeenAt: T0,
+          lastSeenAt: T1,
+          lastSyncRunId: "run_b",
+        });
+        expect(
+          await repo.listDriveIndexEntries({
+            storageId: storage,
+            path: "Movies/Inception (2010)/Inception.2010.1080p.mkv",
+          }),
+        ).toEqual([]);
+        const statsAfterRename = await repo.getDriveIndexStats(storage);
+        expect(statsAfterRename.total).toBe(9);
+        expect(statsAfterRename.presentSizeBytes).toBe(5_500_050_120);
+        expect(statsAfterRename.lastSeenAt).toBe(T1);
+
+        // Duplicate (storageId, fileId) inside ONE batch: last occurrence wins and
+        // the row is only written once (Postgres rejects touching a row twice).
+        expect(
+          await repo.upsertDriveIndexEntries([
+            entry({ fileId: "dup", name: "a.mkv", path: "dup/a.mkv", ext: "mkv", isVideo: true, sizeBytes: 10 }),
+            entry({ fileId: "dup", name: "b.mkv", path: "dup/b.mkv", ext: "mkv", isVideo: true, sizeBytes: 20 }),
+          ]),
+        ).toBe(1);
+        const dupRows = await repo.listDriveIndexEntries({ storageId: storage, nameContains: "b.mkv" });
+        expect(dupRows).toHaveLength(1);
+        expect(dupRows[0]).toMatchObject({ fileId: "dup", sizeBytes: 20, path: "dup/b.mkv" });
+        expect((await repo.getDriveIndexStats(storage)).total).toBe(10);
+      });
+
+      it("marks only entries not seen by the completed run as missing and clears the mark on re-see", async () => {
+        const repo = await fresh();
+        const scoped = "cs_idx_missing";
+        const make = (
+          overrides: Partial<DriveIndexEntry> & Pick<DriveIndexEntry, "fileId" | "name" | "path">,
+        ): DriveIndexEntry => ({ ...entry(overrides), storageId: scoped });
+        const seenByRunA: DriveIndexEntry[] = [
+          make({ fileId: "f_keep", name: "keep.mkv", path: "keep.mkv", ext: "mkv", isVideo: true, sizeBytes: 100 }),
+          make({ fileId: "f_gone", name: "gone.mkv", path: "Movies/gone.mkv", parentId: "dir_movies", ext: "mkv", isVideo: true, sizeBytes: 200 }),
+          make({ fileId: "f_gone_srt", name: "gone.srt", path: "Movies/gone.srt", parentId: "dir_movies", ext: "srt", isSubtitle: true, sizeBytes: 30 }),
+          make({ fileId: "dir_old", name: "OldDir", path: "OldDir", isDir: true }),
+          make({ fileId: "f_old", name: "old.mkv", path: "OldDir/old.mkv", parentId: "dir_old", ext: "mkv", isVideo: true, sizeBytes: 300 }),
+        ];
+        expect(await repo.upsertDriveIndexEntries(seenByRunA)).toBe(5);
+        // Another storage's rows must never be touched by scoped missing marking.
+        expect(
+          await repo.upsertDriveIndexEntries([
+            entry({ storageId: "cs_idx_other", fileId: "f_other", name: "other.mkv", path: "other.mkv", ext: "mkv", isVideo: true }),
+          ]),
+        ).toBe(1);
+
+        const seenByRunB: DriveIndexEntry[] = [
+          {
+            ...seenByRunA[0]!,
+            lastSeenAt: T1,
+            lastSyncRunId: "run_b",
+          },
+          make({
+            fileId: "f_new",
+            name: "new.mp4",
+            path: "new.mp4",
+            ext: "mp4",
+            isVideo: true,
+            sizeBytes: 400,
+            lastSeenAt: T1,
+            lastSyncRunId: "run_b",
+          }),
+        ];
+        expect(await repo.upsertDriveIndexEntries(seenByRunB)).toBe(2);
+
+        expect(
+          await repo.markMissingDriveIndexEntries({ storageId: scoped, runId: "run_b", now: T1 }),
+        ).toBe(4);
+        // Already-missing rows keep their original missingAt; nothing new to mark.
+        expect(
+          await repo.markMissingDriveIndexEntries({ storageId: scoped, runId: "run_b", now: T2 }),
+        ).toBe(0);
+
+        expect(await repo.getDriveIndexStats(scoped)).toEqual({
+          storageId: scoped,
+          total: 6,
+          files: 5,
+          directories: 1,
+          videos: 4,
+          subtitles: 1,
+          missing: 4,
+          missingFiles: 3,
+          presentFiles: 2,
+          presentSizeBytes: 500,
+          lastSeenAt: T1,
+        });
+        expect(await repo.getDriveIndexStats("cs_idx_other")).toMatchObject({ missing: 0, total: 1 });
+
+        const gone = await repo.listDriveIndexEntries({ storageId: scoped, path: "Movies/gone.mkv" });
+        expect(gone).toHaveLength(1);
+        expect(gone[0]).toMatchObject({ fileId: "f_gone", missingAt: T1, firstSeenAt: T0, lastSeenAt: T0 });
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: scoped, path: "Movies/gone.mkv", includeMissing: false })),
+        ).toEqual([]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: scoped, includeMissing: false })).map((e) => e.fileId),
+        ).toEqual(["f_keep", "f_new"]);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: scoped, missingOnly: true })).map((e) => e.fileId),
+        ).toEqual(["dir_old", "f_gone", "f_gone_srt", "f_old"]);
+        expect(
+          (
+            await repo.listDriveIndexEntries({
+              storageId: scoped,
+              missingOnly: true,
+              includeMissing: false,
+              nameContains: ".mkv",
+            })
+          ).map((e) => e.fileId),
+        ).toEqual(["f_gone", "f_old"]);
+
+        // Re-seeing a missing entry (a later run) clears its mark and keeps the
+        // original firstSeenAt.
+        const reappeared: DriveIndexEntry = {
+          ...seenByRunA[1]!,
+          firstSeenAt: T2,
+          lastSeenAt: T2,
+          lastSyncRunId: "run_c",
+        };
+        expect(await repo.upsertDriveIndexEntries([reappeared])).toBe(1);
+        const afterReappear = await repo.listDriveIndexEntries({ storageId: scoped, path: "Movies/gone.mkv" });
+        expect(afterReappear).toHaveLength(1);
+        expect(afterReappear[0]).toMatchObject({
+          missingAt: null,
+          firstSeenAt: T0,
+          lastSeenAt: T2,
+          lastSyncRunId: "run_c",
+        });
+        expect(await repo.getDriveIndexStats(scoped)).toMatchObject({
+          total: 6,
+          missing: 3,
+          missingFiles: 2,
+          presentFiles: 3,
+          presentSizeBytes: 700,
+        });
+      });
+
+      it("writes a large entry batch in chunks inside one call", async () => {
+        const repo = await fresh();
+        const bulkStorage = "cs_idx_bulk";
+        const bulk: DriveIndexEntry[] = Array.from({ length: 600 }, (_, index) =>
+          entry({
+            storageId: bulkStorage,
+            fileId: `bulk_${index}`,
+            parentId: "dir_bulk",
+            name: `file_${index}.mkv`,
+            path: `Bulk/file_${index}.mkv`,
+            ext: "mkv",
+            isVideo: true,
+            sizeBytes: index + 1,
+            lastSyncRunId: "run_bulk",
+          }),
+        );
+        expect(await repo.upsertDriveIndexEntries(bulk)).toBe(600);
+        expect(await repo.getDriveIndexStats(bulkStorage)).toMatchObject({
+          total: 600,
+          files: 600,
+          directories: 0,
+          videos: 600,
+          missing: 0,
+          presentFiles: 600,
+          presentSizeBytes: (600 * 601) / 2,
+        });
+        const page = await repo.listDriveIndexEntries({ storageId: bulkStorage, limit: 10, offset: 590 });
+        expect(page).toHaveLength(10);
+        expect(new Set(page.map((e) => e.fileId)).size).toBe(10);
+        expect(
+          (await repo.listDriveIndexEntries({ storageId: bulkStorage, path: "Bulk/file_599.mkv" })).map(
+            (e) => e.fileId,
+          ),
+        ).toEqual(["bulk_599"]);
       });
     });
 

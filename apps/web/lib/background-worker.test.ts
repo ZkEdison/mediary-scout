@@ -643,3 +643,116 @@ describe("drainQueueOnce — several queued runs at once (the 同时处理 setti
     }
   });
 });
+
+describe("drainQueueOnce — 115 drive-index scheduler kick", () => {
+  it("kicks the drive-index scheduler fire-and-forget without awaiting the long scan", async () => {
+    let finishKick!: () => void;
+    const pendingKick = new Promise<void>((resolve) => {
+      finishKick = resolve;
+    });
+    const driveIndex = vi.fn(() => pendingKick);
+    const runNext = vi.fn(async () => ({ status: "idle" as const }));
+    const runScheduled = vi.fn(async () => ({ outcomes: [] }));
+
+    // The tick returns even though the kick promise is still pending (an index scan can take hours).
+    const drained = await drainQueueOnce({ runNext, runScheduled, driveIndex });
+    expect(drained).toBe(0);
+    expect(driveIndex).toHaveBeenCalledTimes(1);
+    finishKick();
+    await pendingKick;
+  });
+
+  it("a failing drive-index kick is logged and never breaks the queue/patrol tick", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const runScheduled = vi.fn(async () => ({ outcomes: [] }));
+      const driveIndex = vi.fn(async () => {
+        throw new Error("index boom");
+      });
+      const drained = await drainQueueOnce({
+        runNext: async () => ({ status: "idle" }),
+        runScheduled,
+        driveIndex,
+      });
+      expect(drained).toBe(0);
+      expect(runScheduled).toHaveBeenCalledTimes(1);
+      // runDriveIndex is an async fire-and-forget wrapper; flush its rejection handler.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("drive index kick failed: index boom"));
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("skips the drive-index kick quietly when no drive is configured", async () => {
+    const driveIndex = vi.fn();
+    const runNext = vi.fn(async () => ({ status: "idle" as const }));
+    const runScheduled = vi.fn(async () => ({ outcomes: [] }));
+    await drainQueueOnce({ runNext, runScheduled, driveIndex, isDriveConfigured: async () => false });
+    expect(driveIndex).not.toHaveBeenCalled();
+  });
+});
+
+describe("startBackgroundWorker — drive-index kick on every tick", () => {
+  beforeEach(() => {
+    __resetBackgroundWorkerForTests();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    __resetBackgroundWorkerForTests();
+  });
+
+  it("kicks runtime.driveIndex on each tick and keeps ticking even if a kick throws", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const driveIndex = vi.fn(async () => {
+        throw new Error("index down");
+      });
+      const runtime = {
+        recover: vi.fn(async () => 0),
+        runNext: vi.fn(async () => ({ status: "idle" })),
+        runScheduled: vi.fn(async () => undefined),
+        driveIndex,
+      };
+      startBackgroundWorker({ pollMs: 1000, runtime });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(driveIndex).toHaveBeenCalledTimes(1);
+      expect(runtime.runNext).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("drive index kick failed: index down"));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(driveIndex).toHaveBeenCalledTimes(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+describe("defaultRuntime — drive-index scheduler wiring", () => {
+  afterEach(() => {
+    vi.doUnmock("./workflow-runtime");
+    vi.doUnmock("./drive-index-sync");
+    vi.resetModules();
+  });
+
+  it("driveIndex → kickDriveIndexSync (the worker tick drives the async index loop)", async () => {
+    const kickSpy = vi.fn();
+    vi.resetModules();
+    vi.doMock("./workflow-runtime", () => ({
+      runNextQueuedWorkflow: vi.fn(async () => ({ status: "idle" })),
+      runScheduledType3: vi.fn(async () => ({ outcomes: [] })),
+      runAutoUpdateIfDue: vi.fn(async () => undefined),
+      runTmdbEnrichmentWarmIfDue: vi.fn(async () => undefined),
+      recoverOrphanedRuns: vi.fn(async () => 0),
+      workerHasConfiguredDrive: vi.fn(async () => true),
+      getWorkerConcurrency: vi.fn(async () => 1),
+    }));
+    vi.doMock("./drive-index-sync", () => ({ kickDriveIndexSync: kickSpy }));
+    const { defaultRuntime } = await import("./background-worker");
+    const runtime = await defaultRuntime();
+    expect(typeof runtime.driveIndex).toBe("function");
+    await runtime.driveIndex?.();
+    expect(kickSpy).toHaveBeenCalledTimes(1);
+  });
+});

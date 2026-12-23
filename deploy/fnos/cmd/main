@@ -1,0 +1,46 @@
+#!/bin/bash
+# fnOS lifecycle entry point for mediary-scout-test.
+#
+# Docker apps are started/stopped by fnOS App Center from the docker-project
+# declared in config/resource (app/docker/docker-compose.yaml). Per the
+# official Docker example, `start` and `stop` do not run compose themselves.
+# This script only:
+#   - re-validates the target dirs on start, refusing existing deployments' paths;
+#   - reports running status by inspecting our own three containers.
+# It never stops/starts/inspects the existing mediary-scout or strmgen stack.
+set -u
+
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_common.sh
+. "$CMD_DIR/_common.sh"
+
+case "${1:-}" in
+  start)
+    # fnOS App Center will bring up the Compose project after this returns 0.
+    # Fail early (with a user-visible error) if the effective config points at
+    # a directory that belongs to the existing deployment.
+    if validate_runtime; then
+      exit 0
+    fi
+    exit 1
+    ;;
+  stop)
+    # Always allow stopping this test instance, even if its config is bad.
+    exit 0
+    ;;
+  status)
+    # 0 = running, 3 = not running (official framework contract).
+    # "Running" means all three services of this test stack are running;
+    # container health details are left to `docker compose ps` / logs.
+    if is_container_running "$WEB_CONTAINER" \
+      && is_container_running "$POSTGRES_CONTAINER" \
+      && is_container_running "$PANSOU_CONTAINER"; then
+      exit 0
+    fi
+    exit 3
+    ;;
+  *)
+    fail_msg "未知生命周期命令：${1:-<empty>}（支持 start / stop / status）"
+    exit 1
+    ;;
+esac

@@ -1,0 +1,42 @@
+#!/bin/bash
+# Called before installation. The wizard values may or may not be exported yet,
+# so only validate the values that are already present; install_callback repeats
+# the authoritative check once the package is laid down.
+set -u
+
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=_common.sh
+. "$CMD_DIR/_common.sh"
+
+resolve_runtime
+rc=0
+
+# Do not reject an unset wizard_port here: the wizard may not have run yet (or
+# App Center may only inject the resolved TRIM_SERVICE_PORT). Reject only an
+# explicitly invalid value once a numeric value is available.
+if [ -n "${wizard_port:-}" ] || [[ "${TRIM_SERVICE_PORT:-}" =~ ^[0-9]+$ ]]; then
+  validate_port || rc=1
+fi
+
+if [ -n "${wizard_data_dir:-}" ]; then
+  validate_managed_dir "数据目录" "$DATA_DIR" || rc=1
+fi
+if [ -n "${wizard_strm_dir:-}" ]; then
+  validate_managed_dir "STRM 目录" "$STRM_DIR" || rc=1
+fi
+if [ "$rc" -eq 0 ] && [ -n "${wizard_data_dir:-}" ] && [ -n "${wizard_strm_dir:-}" ]; then
+  validate_dir_overlap || rc=1
+fi
+
+validate_public_base_url || rc=1
+if [ -n "${wizard_web_image:-}" ]; then
+  validate_image "Web 镜像（wizard_web_image）" "$WEB_IMAGE" || rc=1
+fi
+if [ -n "${wizard_postgres_image:-}" ]; then
+  validate_image "PostgreSQL 镜像（wizard_postgres_image）" "$POSTGRES_IMAGE" || rc=1
+fi
+if [ -n "${wizard_pansou_image:-}" ]; then
+  validate_image "PanSou 镜像（wizard_pansou_image）" "$PANSOU_IMAGE" || rc=1
+fi
+
+exit "$rc"

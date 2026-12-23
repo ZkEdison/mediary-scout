@@ -67,6 +67,8 @@ const TABLES = [
   "pending_replacements",
   "rejected_resources",
   "episode_sources",
+  "drive_index_runs",
+  "drive_file_index",
 ];
 
 async function postgresReachable(): Promise<boolean> {

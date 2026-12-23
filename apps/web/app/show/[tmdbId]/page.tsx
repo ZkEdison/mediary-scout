@@ -4,17 +4,13 @@ import { connection } from "next/server";
 import { Suspense, cache, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import {
-  createVirtualEmbyPlaybackToken,
-  ensureVirtualEmbyToken,
   formatByteSize,
   isMovieUnreleased,
-  isVirtualEmbyEnabled,
   type EpisodeDisplayState,
 } from "@media-track/workflow";
 import { AcquiringPoller } from "../../../components/acquiring-poller";
 import { AcquisitionLockProvider } from "../../../components/acquisition-lock";
 import { AppSidebar } from "../../../components/app-sidebar";
-import { DirectPlayButton } from "../../../components/direct-play-button";
 import { GitHubNameplate } from "../../../components/github-nameplate";
 import { BackLink } from "../../../components/back-link";
 import { MovieSynopsis } from "../../../components/movie-synopsis";
@@ -144,19 +140,6 @@ async function ShowContent({
       })
     : null;
 
-  type VirtualEmbyAuth = { accountId: string; masterToken: string };
-  let virtualEmbyAuth: VirtualEmbyAuth | null = null;
-  if (!isDemoMode() && view) {
-    const repo = getWorkflowRepository();
-    if (await isVirtualEmbyEnabled(repo)) {
-      const accountId = await getCurrentAccountId();
-      if (accountId && accountId !== "acct_unauthenticated") {
-        const masterToken = await ensureVirtualEmbyToken(repo, accountId);
-        virtualEmbyAuth = { accountId, masterToken };
-      }
-    }
-  }
-
   const backLabel = from === "search" ? "搜索" : from === "library" ? "媒体库" : "返回";
   const backHref =
     from === "library" ? `${workspace.basePath}?tab=library` : `${workspace.basePath}?tab=search`;
@@ -175,7 +158,6 @@ async function ShowContent({
             basePath={workspace.basePath}
             backLabel={backLabel}
             backHref={backHref}
-            virtualEmbyAuth={virtualEmbyAuth}
           />
         ) : (
           <TvHub
@@ -184,7 +166,6 @@ async function ShowContent({
             basePath={workspace.basePath}
             backLabel={backLabel}
             backHref={backHref}
-            virtualEmbyAuth={virtualEmbyAuth}
           />
         )
       ) : (
@@ -206,14 +187,12 @@ function TvHub({
   basePath,
   backLabel,
   backHref,
-  virtualEmbyAuth,
 }: {
   view: TitleHubView;
   storageId: string | undefined;
   basePath: string;
   backLabel: string;
   backHref: string;
-  virtualEmbyAuth: { accountId: string; masterToken: string } | null;
 }) {
   const badge = aggregateBadge[view.aggregate];
   // The message card's episode picker: every episode of a tracked season in the library.
@@ -310,7 +289,6 @@ function TvHub({
             view={view}
             storageId={storageId}
             basePath={basePath}
-            virtualEmbyAuth={virtualEmbyAuth}
           />
         </ul>
       </section>
@@ -356,14 +334,12 @@ function MovieHub({
   basePath,
   backLabel,
   backHref,
-  virtualEmbyAuth,
 }: {
   view: MovieHubView;
   storageId: string | undefined;
   basePath: string;
   backLabel: string;
   backHref: string;
-  virtualEmbyAuth: { accountId: string; masterToken: string } | null;
 }) {
   const meta = movieStateMeta[view.state];
   const activityHref = storageId ? `/activity?w=${encodeURIComponent(storageId)}` : "/activity";
@@ -440,17 +416,6 @@ function MovieHub({
               </h1>
               <p className="hub-attributes">电影</p>
               <div className="hub-actions">
-                {view.embyItemId && virtualEmbyAuth ? (
-                  <DirectPlayButton
-                    embyItemId={view.embyItemId}
-                    playbackToken={createVirtualEmbyPlaybackToken({
-                      accountId: virtualEmbyAuth.accountId,
-                      itemId: view.embyItemId,
-                      masterToken: virtualEmbyAuth.masterToken,
-                    })}
-                    label="播放"
-                  />
-                ) : null}
                 {view.state === "untracked" ? (
                   <RequestTrackButton
                     candidateId={movieCandidateId}
@@ -556,7 +521,6 @@ function SeasonRow({
   acquiring,
   swap,
   demoEntry,
-  virtualEmbyAuth,
 }: {
   season: TitleHubSeason;
   tmdbId: number;
@@ -568,7 +532,6 @@ function SeasonRow({
   /** Episodes a user asked to replace that are still 待换 (their old file stays). */
   swap: ReadonlySet<string>;
   demoEntry?: DemoAcquisitionEntry | undefined;
-  virtualEmbyAuth: { accountId: string; masterToken: string } | null;
 }) {
   const total = season.totalEpisodes;
   const aired = Math.min(season.latestAiredEpisode, total);
@@ -667,17 +630,6 @@ function SeasonRow({
               <div className={`episode-cell ${stateClass}`} key={episode.episodeCode} title={tooltip}>
                 <div className="episode-cell-head">
                   <strong>{episode.episodeCode.replace(/^S\d+/, "")}</strong>
-                  {episode.embyItemId && virtualEmbyAuth ? (
-                    <DirectPlayButton
-                      embyItemId={episode.embyItemId}
-                      playbackToken={createVirtualEmbyPlaybackToken({
-                        accountId: virtualEmbyAuth.accountId,
-                        itemId: episode.embyItemId,
-                        masterToken: virtualEmbyAuth.masterToken,
-                      })}
-                      compact
-                    />
-                  ) : null}
                 </div>
                 <span>{stateLabel}</span>
               </div>
@@ -774,12 +726,10 @@ async function SeasonRowsWithSwap({
   view,
   storageId,
   basePath,
-  virtualEmbyAuth,
 }: {
   view: TitleHubView;
   storageId: string | undefined;
   basePath: string;
-  virtualEmbyAuth: { accountId: string; masterToken: string } | null;
 }) {
   const messages = view.aggregate === "untracked" ? null : await loadTitleMessages(view.tmdbId, "tv", storageId);
   const swap = new Set(messages?.thread.pendingReplacements ?? []);
@@ -794,7 +744,6 @@ async function SeasonRowsWithSwap({
           basePath={basePath}
           acquiring={view.acquiring}
           swap={swap}
-          virtualEmbyAuth={virtualEmbyAuth}
           demoEntry={{
             tmdbId: view.tmdbId,
             title: view.title,

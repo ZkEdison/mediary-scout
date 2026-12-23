@@ -79,7 +79,8 @@ function tvLoopGuidance(options: Pick<TaskAgentPromptOptions, "userRequests">): 
 function movieLoopEnds(options: Pick<TaskAgentPromptOptions, "userRequests">): { first: string; last: string } {
   if (!hasUserRequests(options)) {
     return {
-      first: "",
+      first: `0. inspectTargetDir FIRST — BEFORE searching: if the film is already in the movie directory, reuse it: markObtained(["MOVIE"]) from that evidence and do NOT search or transfer again. Search only when the film is genuinely absent.
+`,
       last: `7. markObtained(["MOVIE"]) — the LAST step, only once the film is in place.
 8. finish() — done. A movie has no separate staging to wipe; flattenMovie already cleaned the wrapper. If a real search shows no resource is this film, reportNoCoverage(reason) honestly.`,
     };
@@ -166,6 +167,25 @@ function protectExistingLine(options: Pick<TaskAgentPromptOptions, "protectExist
   }
   if (episodes.length === 0) return "";
   return `\n♻️ Episodes with intentionally kept duplicates (old + replacement) — do not dedup or delete them: ${episodes.join(", ")}. The files that were already here are protected (the system refuses to delete, move or rename them).\n`;
+}
+
+/** Existing-files-first guidance for an ordinary acquisition run. Not rendered on a
+ *  replace run (its old copies are what the user asked to replace; USER REQUESTS
+ *  governs that flow) or a staging recovery (nothing is searched or transferred).
+ *  The DB's missing list can lag the drive, so inspect the real target directory
+ *  BEFORE searching and reuse what is already there; after new files land, dedup the
+ *  target directory by episode/film and keep only the best version. */
+function existingFilesBlock(
+  options: Pick<TaskAgentPromptOptions, "userRequests" | "protectExisting" | "stagingRecovery">,
+): string {
+  if (hasUserRequests(options) || options.stagingRecovery) return "";
+  const dedup = options.protectExisting
+    ? "After a new file lands, call inspectTargetDir again and deduplicate the NEW files against each other: for the same episode/film keep the single BEST version (the LARGER file, unless a USER SELECTION PREFERENCE below says otherwise) and deleteFiles the extra new copies. The protected pre-existing copies already in the target folders are kept on purpose — never delete or move them."
+    : "After a new file lands (TV: moved FLAT into its season directory; movie: flattened into the movie directory), call inspectTargetDir again and check for duplicate versions of the SAME episode/film in the target directory: keep ONE best version (the LARGER file, unless a USER SELECTION PREFERENCE below says otherwise) and deleteFiles the old/redundant copies you no longer need, so only one copy of each episode/film remains.";
+  return `\n♻️ EXISTING FILES FIRST — reuse what is already on the drive before spending a search or a transfer:
+- BEFORE any searchResources or transferCandidate call, call inspectTargetDir (TV: every needed season; movie: the movie directory).
+- If an episode on your missing list already has its video in its season directory — or the film is already in the movie directory — that item is ALREADY OBTAINED: markObtained its code from that evidence (a film: markObtained(["MOVIE"])) and drop it from your need. Do NOT search or transfer for what is already there; search and transfer ONLY for what is genuinely absent from the target directory.
+- ${dedup}\n`;
 }
 
 /** A brand-specific transfer-model note. 夸克/天翼 = 转存分享链 only; 光鸭 and
@@ -339,7 +359,7 @@ The files already in each Season directory stay where they are. You judge which 
   return `${SANDBOX_BOUNDARY}
 
 ${skillMandate("tv")}
-${memoryBlock(options)}${userRequestBlock(options)}${protectExistingLine(options)}${rawSnapshotPointer(options)}${subtitleSnapshotPointer(options)}
+${memoryBlock(options)}${userRequestBlock(options)}${protectExistingLine(options)}${rawSnapshotPointer(options)}${subtitleSnapshotPointer(options)}${existingFilesBlock(options)}
 You own the COMPLETE acquisition judgment for one OR MORE seasons of a TV/anime title in scope: keyword strategy, target matching, season/episode coverage, package recognition + normalization, provider-ahead reasoning, staging→season extraction, residue classification, same-episode dedup grouping, and marking. It is ONE deliberation, not separate filters. The need is simply "应有 vs 实有 = which episodes are still missing"; it may span several seasons.
 
 Target matching:
@@ -374,7 +394,7 @@ export function buildMovieSystemPrompt(options: TaskAgentPromptOptions): string 
   return `${SANDBOX_BOUNDARY}
 
 ${skillMandate("movie")}
-${memoryBlock(options)}${userRequestBlock(options)}${protectExistingLine(options)}${rawSnapshotPointer(options)}${subtitleSnapshotPointer(options)}
+${memoryBlock(options)}${userRequestBlock(options)}${protectExistingLine(options)}${rawSnapshotPointer(options)}${subtitleSnapshotPointer(options)}${existingFilesBlock(options)}
 You own the COMPLETE acquisition judgment for ONE movie: target正片 identification (guard against remakes/wrong films — cross-check BOTH title AND year), main-file selection, quality tradeoff, rejection of extras/trailers/foreign works, import cleanup, and marking. A movie is a SINGLE video file — there are no seasons or episodes; its one synthetic coverage token is "MOVIE".
 
 Identity (the hard part): the candidate must be THIS film, not a remake, sequel, prequel, or same-IP different film. Reject "蝙蝠侠：黑暗骑士崛起" when the target is "蝙蝠侠：黑暗骑士"; reject a 1990 version when the target is a later remake. When identity is unclear, do not transfer speculatively.

@@ -53,6 +53,17 @@ import {
   readTransferFate,
   userMessageDrive,
 } from "./user-requests.js";
+import {
+  clampDriveIndexRunLimit,
+  dedupeDriveIndexEntries,
+  normalizeDriveIndexExt,
+  queryDriveIndexEntriesInMemory,
+  type DriveIndexEntry,
+  type DriveIndexEntryQuery,
+  type DriveIndexRun,
+  type DriveIndexRunStatus,
+  type DriveIndexStats,
+} from "./drive-index.js";
 import type {
   Account,
   ConnectedStorage,
@@ -571,6 +582,53 @@ export interface WorkflowRepository extends DeadLinkStore, AgentMemoryStore, Use
   ): Promise<TmdbEnrichmentMeta[]>;
   /** Upsert one persisted TMDB enrichment cache row keyed by `(tmdbKind, tmdbId, seasonNumber)`. */
   upsertTmdbEnrichment?(record: TmdbEnrichmentRecord): Promise<void>;
+  // ── Full-account drive file index (115 read-only index; `drive_file_index` /
+  //    `drive_index_runs`) ────────────────────────────────────────────────────
+  /** Insert a fresh index run. Throws on a duplicate run id. */
+  createDriveIndexRun(run: DriveIndexRun): Promise<void>;
+  /** Replace an existing run's persisted progress/queue/status. Returns false when
+   *  the run id is unknown (never inserts). */
+  updateDriveIndexRun(run: DriveIndexRun): Promise<boolean>;
+  getDriveIndexRun(runId: string): Promise<DriveIndexRun | null>;
+  /** Newest run by `startedAt` (ties: `updatedAt`, then `id` descending), optionally
+   *  narrowed to one account / storage / status. */
+  getLatestDriveIndexRun(filter?: {
+    accountId?: string;
+    storageId?: string;
+    status?: DriveIndexRunStatus;
+  }): Promise<DriveIndexRun | null>;
+  /** Most recent runs, newest first. Default limit 20, clamped to 1..200. */
+  listDriveIndexRuns(filter?: {
+    accountId?: string;
+    storageId?: string;
+    limit?: number;
+  }): Promise<DriveIndexRun[]>;
+  /**
+   * Bulk-upsert seen entries. Input is deduped by `(storageId, fileId)` (last wins)
+   * and written in chunked multi-row statements (250 rows/chunk) inside ONE
+   * transaction — never one transaction per row. On conflict the row's mutable
+   * fields, `lastSeenAt`, `lastSyncRunId` and `missingAt` are replaced (so a
+   * re-seen entry clears its missing mark) while `firstSeenAt` keeps the original
+   * first-seen time. `ext` is normalised to lower-case without a dot.
+   * Returns the number of unique rows written.
+   */
+  upsertDriveIndexEntries(entries: readonly DriveIndexEntry[]): Promise<number>;
+  /**
+   * Mark entries of `storageId` whose `lastSyncRunId` differs from `runId` (i.e.
+   * not seen by this full run) as missing: sets `missingAt = now` only where it is
+   * still null (already-missing rows keep their original first-missing time).
+   * Rows are retained as tombstones. Returns how many rows were newly marked.
+   */
+  markMissingDriveIndexEntries(input: {
+    storageId: string;
+    runId: string;
+    now?: string;
+  }): Promise<number>;
+  /** Aggregate counts for one storage over all rows (including missing ones). */
+  getDriveIndexStats(storageId: string): Promise<DriveIndexStats>;
+  /** Query one storage's index; see `DriveIndexEntryQuery` for filter semantics.
+   *  Ordered directories-first, then path, then fileId; default limit 500 (max 5000). */
+  listDriveIndexEntries(query: DriveIndexEntryQuery): Promise<DriveIndexEntry[]>;
   // recordDeadLink + listDeadLinkKeys come from DeadLinkStore.
 }
 
@@ -602,6 +660,8 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
   private readonly playbackProgress = new Map<string, PlaybackProgress>();
   private readonly localSubtitles = new Map<string, LocalSubtitle>();
   private readonly tmdbEnrichments = new Map<string, TmdbEnrichmentRecord>();
+  private readonly driveIndexRuns = new Map<string, DriveIndexRun>();
+  private readonly driveIndexEntries = new Map<string, DriveIndexEntry>();
 
   async getSetting(key: string): Promise<string | null> {
     return this.settings.get(key) ?? null;
@@ -908,6 +968,162 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
   async getDriveSpaceCache(storageId: string): Promise<DriveSpaceCacheEntry | null> {
     const entry = this.driveSpaceCache.get(storageId);
     return entry ? { ...entry } : null;
+  }
+
+  // ── Full-account drive file index (in-memory oracle) ─────────────────────
+
+  private cloneDriveIndexRun(run: DriveIndexRun): DriveIndexRun {
+    return {
+      ...run,
+      queue: run.queue.map((item) => ({
+        id: item.id,
+        path: item.path,
+        parentId: item.parentId,
+        depth: item.depth,
+      })),
+    };
+  }
+
+  private driveIndexEntryKey(storageId: string, fileId: string): string {
+    return `${storageId}\u0000${fileId}`;
+  }
+
+  async createDriveIndexRun(run: DriveIndexRun): Promise<void> {
+    if (this.driveIndexRuns.has(run.id)) {
+      throw new Error(`DUPLICATE_DRIVE_INDEX_RUN: ${run.id}`);
+    }
+    this.driveIndexRuns.set(run.id, this.cloneDriveIndexRun(run));
+  }
+
+  async updateDriveIndexRun(run: DriveIndexRun): Promise<boolean> {
+    if (!this.driveIndexRuns.has(run.id)) {
+      return false;
+    }
+    this.driveIndexRuns.set(run.id, this.cloneDriveIndexRun(run));
+    return true;
+  }
+
+  async getDriveIndexRun(runId: string): Promise<DriveIndexRun | null> {
+    const run = this.driveIndexRuns.get(runId);
+    return run ? this.cloneDriveIndexRun(run) : null;
+  }
+
+  async getLatestDriveIndexRun(
+    filter: { accountId?: string; storageId?: string; status?: DriveIndexRunStatus } = {},
+  ): Promise<DriveIndexRun | null> {
+    const matches = [...this.driveIndexRuns.values()]
+      .filter(
+        (run) =>
+          (filter.accountId === undefined || run.accountId === filter.accountId) &&
+          (filter.storageId === undefined || run.storageId === filter.storageId) &&
+          (filter.status === undefined || run.status === filter.status),
+      )
+      .sort(compareDriveIndexRuns);
+    const latest = matches[0];
+    return latest ? this.cloneDriveIndexRun(latest) : null;
+  }
+
+  async listDriveIndexRuns(
+    filter: { accountId?: string; storageId?: string; limit?: number } = {},
+  ): Promise<DriveIndexRun[]> {
+    const limit = clampDriveIndexRunLimit(filter.limit);
+    return [...this.driveIndexRuns.values()]
+      .filter(
+        (run) =>
+          (filter.accountId === undefined || run.accountId === filter.accountId) &&
+          (filter.storageId === undefined || run.storageId === filter.storageId),
+      )
+      .sort(compareDriveIndexRuns)
+      .slice(0, limit)
+      .map((run) => this.cloneDriveIndexRun(run));
+  }
+
+  async upsertDriveIndexEntries(entries: readonly DriveIndexEntry[]): Promise<number> {
+    if (entries.length === 0) {
+      return 0;
+    }
+    const deduped = dedupeDriveIndexEntries(entries);
+    for (const entry of deduped) {
+      const key = this.driveIndexEntryKey(entry.storageId, entry.fileId);
+      const existing = this.driveIndexEntries.get(key);
+      const ext = normalizeDriveIndexExt(entry.ext) ?? "";
+      const sizeBytes =
+        Number.isFinite(entry.sizeBytes) && entry.sizeBytes > 0 ? Math.trunc(entry.sizeBytes) : 0;
+      this.driveIndexEntries.set(key, {
+        ...entry,
+        ext,
+        sizeBytes,
+        firstSeenAt: existing ? existing.firstSeenAt : entry.firstSeenAt,
+        missingAt: entry.missingAt ?? null,
+      });
+    }
+    return deduped.length;
+  }
+
+  async markMissingDriveIndexEntries(input: {
+    storageId: string;
+    runId: string;
+    now?: string;
+  }): Promise<number> {
+    const now = input.now ?? new Date().toISOString();
+    let marked = 0;
+    for (const [key, entry] of this.driveIndexEntries) {
+      if (entry.storageId !== input.storageId) continue;
+      if (entry.lastSyncRunId === input.runId) continue;
+      if (entry.missingAt !== null) continue;
+      this.driveIndexEntries.set(key, { ...entry, missingAt: now });
+      marked += 1;
+    }
+    return marked;
+  }
+
+  async getDriveIndexStats(storageId: string): Promise<DriveIndexStats> {
+    let total = 0;
+    let files = 0;
+    let directories = 0;
+    let videos = 0;
+    let subtitles = 0;
+    let missing = 0;
+    let missingFiles = 0;
+    let presentSizeBytes = 0;
+    let lastSeenAt: string | null = null;
+    for (const entry of this.driveIndexEntries.values()) {
+      if (entry.storageId !== storageId) continue;
+      total += 1;
+      if (entry.isDir) {
+        directories += 1;
+      } else {
+        files += 1;
+      }
+      if (entry.isVideo) videos += 1;
+      if (entry.isSubtitle) subtitles += 1;
+      if (entry.missingAt !== null) {
+        missing += 1;
+        if (!entry.isDir) missingFiles += 1;
+      } else if (!entry.isDir) {
+        presentSizeBytes += entry.sizeBytes;
+      }
+      if (lastSeenAt === null || entry.lastSeenAt > lastSeenAt) {
+        lastSeenAt = entry.lastSeenAt;
+      }
+    }
+    return {
+      storageId,
+      total,
+      files,
+      directories,
+      videos,
+      subtitles,
+      missing,
+      missingFiles,
+      presentFiles: files - missingFiles,
+      presentSizeBytes,
+      lastSeenAt,
+    };
+  }
+
+  async listDriveIndexEntries(query: DriveIndexEntryQuery): Promise<DriveIndexEntry[]> {
+    return queryDriveIndexEntriesInMemory(this.driveIndexEntries.values(), query);
   }
 
   private episodeCopyKey(trackedSeasonId: string, episodeCode: string, storageId: string): string {
@@ -2311,6 +2527,22 @@ export class InMemoryWorkflowRepository implements WorkflowRepository {
       this.episodesBySeason.set(seasonScopeKey(expired.season.id, expired.connectedStorageId), []);
     }
   }
+}
+
+/** Newest-first run ordering shared by the in-memory oracle; SQL engines use the
+ *  same three keys (`started_at DESC, updated_at DESC, id DESC`). */
+function compareDriveIndexRuns(a: DriveIndexRun, b: DriveIndexRun): number {
+  const keys: Array<[string, string]> = [
+    [a.startedAt, b.startedAt],
+    [a.updatedAt, b.updatedAt],
+    [a.id, b.id],
+  ];
+  for (const [left, right] of keys) {
+    if (left !== right) {
+      return left < right ? 1 : -1;
+    }
+  }
+  return 0;
 }
 
 export function validateWorkflowRunSnapshot(input: PersistWorkflowRunSnapshotInput): void {
