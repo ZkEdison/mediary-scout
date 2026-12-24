@@ -242,6 +242,12 @@ describe("MultiDriveStorageV2 — lazy per-drive staging, brand/storageId routin
       sim: sim115,
     });
     const bridgeCalls: Array<{ candidateId: string; url: string; targetStorageId: string }> = [];
+    const recordedDead: Array<{
+      key: string;
+      kind: string;
+      reason: string;
+      permanent: boolean;
+    }> = [];
     drive.transferAliyunShare = async (input) => {
       bridgeCalls.push({
         candidateId: input.candidateId,
@@ -262,6 +268,12 @@ describe("MultiDriveStorageV2 — lazy per-drive staging, brand/storageId routin
         workflowRunId: "run_aliyun",
       },
       buildDriveAdapter: () => sim115,
+      deadLinkStore: {
+        recordDeadLink: async (input) => {
+          recordedDead.push(input);
+        },
+        listDeadLinkKeys: async () => [],
+      },
       resolveCandidate: (id) =>
         id === "s7-1"
           ? { id: "real-ali-1", url: "https://www.alipan.com/s/Abc123" }
@@ -285,6 +297,14 @@ describe("MultiDriveStorageV2 — lazy per-drive staging, brand/storageId routin
       status: "failed",
       providerMessage: "分享已取消",
     });
+    expect(recordedDead).toEqual([
+      {
+        key: "aliyun:Abc123",
+        kind: "aliyun",
+        reason: "分享已取消",
+        permanent: true,
+      },
+    ]);
   });
 
   it("protects unmovedFileIds per drive during cleanupMaterializedStagings", async () => {

@@ -82,7 +82,7 @@ export class RealStorageV2 implements StorageV2 {
     // magnet for the same hash may appear) — so it is SOFT (TTL), never permanent.
     // An unresolvable magnet (115 showed the infohash as the name → no metadata, a
     // fake/dead torrent) gets a much longer soft TTL so we don't re-transfer junk.
-    const permanent = identity.kind === "pan115";
+    const permanent = identity.kind === "pan115" || identity.kind === "aliyun";
     const ttlMs =
       identity.kind === "guangya"
         ? GUANGYA_DEAD_LINK_TTL_MS

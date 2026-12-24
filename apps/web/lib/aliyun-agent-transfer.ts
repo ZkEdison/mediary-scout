@@ -143,7 +143,7 @@ export async function transferAliyunShareTo115(input: {
     return {
       status: "failed",
       materializedFileIds: [],
-      providerMessage: `阿里云盘分享提取失败：${error instanceof Error ? error.message : String(error)}`,
+      providerMessage: error instanceof Error ? error.message : String(error),
     };
   }
   let rootItems: AliyunFileItem[] = [];

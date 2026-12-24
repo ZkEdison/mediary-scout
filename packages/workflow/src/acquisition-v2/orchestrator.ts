@@ -918,6 +918,7 @@ function createStorageAdapter(
     return new MultiDriveStorageV2({
       drives: request.drives,
       ...(request.memory?.drive ? { primaryStorageId: request.memory.drive } : {}),
+      ...(request.deadLinkStore ? { deadLinkStore: request.deadLinkStore } : {}),
       target: {
         kind: request.target.kind,
         categoryKey,

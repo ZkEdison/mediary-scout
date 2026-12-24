@@ -14,6 +14,7 @@ import {
   type StagingKeptUnmoved,
   type StagingLeak,
 } from "./directory-lifecycle.js";
+import { deadLinkKey, deadLinkReason, type DeadLinkStore } from "./dead-links.js";
 
 /** Synthetic directory handles passed into `TaskSandbox` when `MultiDriveStorageV2`
  *  owns the per-drive lazy directory lifecycle. */
@@ -57,6 +58,9 @@ export interface MultiDriveStorageV2Options {
   buildDriveAdapter: (drive: AcquisitionDriveContext) => StorageV2 & { attempts?: () => TransferAttempt[] };
   /** Resolve a candidate's raw URL and optional known size from its ID/alias. */
   resolveCandidate: (candidateId: string) => MultiDriveCandidateInfo | undefined;
+  /** Shared dead-link store: cross-brand Aliyun deaths are recorded here and
+   *  filtered from later searches by the provider adapter. */
+  deadLinkStore?: DeadLinkStore;
 }
 
 interface DriveRuntimeState {
@@ -94,6 +98,7 @@ export class MultiDriveStorageV2 implements StorageV2 {
   private readonly primaryStorageId: string | null;
   private readonly target: MultiDriveTargetSpec;
   private readonly resolveCandidate: (candidateId: string) => MultiDriveCandidateInfo | undefined;
+  private readonly deadLinkStore: DeadLinkStore | undefined;
   private readonly fileToDrive = new Map<string, string>();
   private readonly dirToDrive = new Map<string, { storageId: string; realDirId: string }>();
   private readonly crossAttempts: TransferAttempt[] = [];
@@ -107,6 +112,7 @@ export class MultiDriveStorageV2 implements StorageV2 {
     this.primaryStorageId = options.primaryStorageId ?? options.drives[0]!.storageId;
     this.target = options.target;
     this.resolveCandidate = options.resolveCandidate;
+    this.deadLinkStore = options.deadLinkStore;
     for (const drive of options.drives) {
       this.states.set(drive.storageId, {
         drive,
@@ -549,6 +555,31 @@ export class MultiDriveStorageV2 implements StorageV2 {
         console.warn(
           `[aliyun-bridge] candidate ${realCandidateId} failed: ${result.providerMessage ?? "unknown error"}`,
         );
+        if (this.deadLinkStore) {
+          try {
+            const identity = deadLinkKey(candidateInfo!.url);
+            const reason = identity
+              ? deadLinkReason(
+                  { status: result.status, providerMessage: result.providerMessage ?? "" },
+                  identity.kind,
+                )
+              : null;
+            if (identity && reason) {
+              await this.deadLinkStore.recordDeadLink({
+                key: identity.key,
+                kind: identity.kind,
+                reason,
+                permanent: true,
+              });
+            }
+          } catch (error) {
+            console.warn(
+              `[dead-link] failed to record Aliyun dead candidate ${realCandidateId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
       }
       const scopedIds = result.materializedFileIds.map((fid) => {
         const scoped = this.scopedId(state.drive.storageId, fid);
