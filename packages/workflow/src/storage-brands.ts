@@ -166,11 +166,14 @@ export const STORAGE_BRANDS: StorageBrand[] = [
  */
 export function allowedResourceTypesForKinds(kinds: readonly string[]): ResourceType[] {
   if (kinds.length === 0) {
-    return ["115", "magnet"];
+    return ["115", "aliyun", "magnet"];
   }
   const out = new Set<ResourceType>();
   if (kinds.includes("pansou-115")) {
     out.add("115");
+    // Aliyun shares are bridged to 115: save into the user's Aliyun Drive,
+    // then rapid-upload the files into 115.
+    out.add("aliyun");
     out.add("magnet");
   }
   if (kinds.includes("pansou-quark")) {
@@ -192,7 +195,7 @@ export function allowedResourceTypesForKinds(kinds: readonly string[]): Resource
     out.add("magnet");
   }
   if (out.size === 0) {
-    return ["115", "magnet"];
+    return ["115", "aliyun", "magnet"];
   }
   return [...out];
 }
@@ -269,4 +272,3 @@ export function brandsSupportingProwlarr(): string[] {
 export function shortDriveLabel(label: string): string {
   return label.replace(/\s*(?:网盘|云盘)$/, "");
 }
-

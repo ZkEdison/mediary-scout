@@ -195,6 +195,9 @@ export function transferModelLine(options: TaskAgentPromptOptions): string {
   if (options.drives && options.drives.length > 1) {
     return `\n${buildMultiDriveAllocationBlock(options.drives, options.primaryStorageId)}\n`;
   }
+  if (options.storageProvider === "pan115") {
+    return `\nTRANSFER MODEL — 115网盘 (this drive): candidates are 115 分享链 (115.com/s, 115cdn.com/s) or 磁力, and **阿里云盘分享链 (alipan.com/s, aliyundrive.com/s) are also valid candidates**: the system saves the Aliyun share into your own Aliyun Drive, rapid-uploads the file(s) into 115 staging, then deletes the Aliyun intermediate. Both 115 and Aliyun shares fail LOUD on dead/expired/wrong-code links, so they may be ranked and passed to transferUntilLanded. Magnets still use transferCandidate + inspectStaging (not transferUntilLanded). If the instance has no Aliyun connection, an Aliyun candidate fails loud — fall back to 115 shares/magnets.`;
+  }
   if (options.storageProvider === "quark") {
     return `\nTRANSFER MODEL — 夸克网盘 (this drive): every candidate is a 夸克分享链 (转存分享链, the 秒传 equivalent). 夸克 has NO magnet / offline-download API, so there are NO magnet candidates and a magnet would fail loud (QUARK_NO_MAGNET); ignore any 115/magnet wording — it does not apply here. A dead/expired share fails LOUD (分享不存在 / 已取消 / 已过期 / 提取码错误) — switch to the next covering 夸克分享. Read the "dead-links-black-box" skill section: on this drive it is the 夸克 version.`;
   }

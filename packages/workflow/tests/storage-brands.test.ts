@@ -149,6 +149,7 @@ describe("storage brand registry", () => {
     // passing ["pansou-quark", "pansou-115"] returned only ["quark"]. Now it returns the union.
     expect(allowedResourceTypesForKinds(["pansou-quark", "pansou-115"]).sort()).toEqual([
       "115",
+      "aliyun",
       "magnet",
       "quark",
     ]);
@@ -157,6 +158,7 @@ describe("storage brand registry", () => {
     expect(multi.allowedTypes.sort()).toEqual([
       "115",
       "123",
+      "aliyun",
       "guangya",
       "magnet",
       "quark",

@@ -1130,6 +1130,24 @@ export async function resolveAccountActiveDrives(
             storage,
             parents: { tv, anime, movies },
             space,
+            ...(is115 && creds.cookie
+              ? {
+                  transferAliyunShare: async (transferInput: {
+                    candidateId: string;
+                    url: string;
+                    password?: string;
+                    intoDirectoryId: string;
+                    targetStorageId: string;
+                  }) => {
+                    const { transferAliyunShareTo115 } = await import("./aliyun-agent-transfer");
+                    return transferAliyunShareTo115({
+                      accountId,
+                      cookie: creds.cookie!,
+                      ...transferInput,
+                    });
+                  },
+                }
+              : {}),
           };
         } catch (error) {
           console.warn(`[multi-drive] skipping drive ${row.id} for ${accountId}: ${String(error)}`);

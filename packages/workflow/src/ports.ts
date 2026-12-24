@@ -85,6 +85,23 @@ export interface AcquisitionDriveContext {
   };
   /** Cached or freshly-probed drive capacity at run start. Null when unknown. */
   space: DriveSpaceInfo | null;
+  /**
+   * Cross-brand Aliyun Drive bridge, attached to a 115 drive. Saves an Aliyun
+   * share into the user's Aliyun Drive, rapid-uploads the files into the 115
+   * staging directory, cleans up the Aliyun intermediate, and returns the
+   * materialized 115 file ids. Optional so non-115 drives/tests stay unchanged.
+   */
+  transferAliyunShare?: (input: {
+    candidateId: string;
+    url: string;
+    password?: string;
+    intoDirectoryId: string;
+    targetStorageId: string;
+  }) => Promise<{
+    status: "succeeded" | "failed";
+    materializedFileIds: string[];
+    providerMessage?: string;
+  }>;
 }
 
 /** One immediate child (file or sub-directory) of a cloud-drive directory, as

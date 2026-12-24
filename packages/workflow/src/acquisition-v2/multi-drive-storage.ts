@@ -43,6 +43,7 @@ export interface MultiDriveTargetSpec {
 export interface MultiDriveCandidateInfo {
   url: string;
   sizeBytes?: number;
+  password?: string;
 }
 
 export interface MultiDriveStorageV2Options {
@@ -93,6 +94,7 @@ export class MultiDriveStorageV2 implements StorageV2 {
   private readonly resolveCandidate: (candidateId: string) => MultiDriveCandidateInfo | undefined;
   private readonly fileToDrive = new Map<string, string>();
   private readonly dirToDrive = new Map<string, { storageId: string; realDirId: string }>();
+  private readonly crossAttempts: TransferAttempt[] = [];
   private lastTouchedStorageId: string | null = null;
 
   constructor(options: MultiDriveStorageV2Options) {
@@ -166,7 +168,7 @@ export class MultiDriveStorageV2 implements StorageV2 {
         }
       }
     }
-    return all;
+    return [...all, ...this.crossAttempts.map((attempt) => ({ ...attempt, materializedFileIds: [...attempt.materializedFileIds] }))];
   }
 
   /** Every drive on which a season/movie target directory was materialized this run. */
@@ -521,6 +523,37 @@ export class MultiDriveStorageV2 implements StorageV2 {
     const state = this.resolveDriveForCandidate(input.candidateId, input.storageId);
     const { realDirId } = await this.resolveRealDir(input.intoDirectoryId, state);
     this.lastTouchedStorageId = state.drive.storageId;
+    const candidateInfo = this.resolveCandidate(input.candidateId);
+    const channel = candidateInfo?.url ? brandOfUrl(candidateInfo.url) : null;
+    if (channel === "aliyun") {
+      const bridge = state.drive.transferAliyunShare;
+      if (!bridge) {
+        throw new Error(
+          "SANDBOX_ALIYUN_TRANSFER_UNAVAILABLE: 当前 115 驱动没有配置阿里云盘中转（请确认实例已连接阿里云盘）",
+        );
+      }
+      const result = await bridge({
+        candidateId: input.candidateId,
+        url: candidateInfo!.url,
+        ...(candidateInfo?.password ? { password: candidateInfo.password } : {}),
+        intoDirectoryId: realDirId,
+        targetStorageId: state.drive.storageId,
+      });
+      const scopedIds = result.materializedFileIds.map((fid) => {
+        const scoped = this.scopedId(state.drive.storageId, fid);
+        this.fileToDrive.set(scoped, state.drive.storageId);
+        return scoped;
+      });
+      this.crossAttempts.push({
+        id: `${this.target.workflowRunId}_transfer_aliyun_${this.crossAttempts.length + 1}`,
+        workflowRunId: this.target.workflowRunId,
+        candidateId: input.candidateId,
+        status: result.status,
+        providerMessage: result.providerMessage ?? "",
+        materializedFileIds: scopedIds,
+      });
+      return { ...result, materializedFileIds: scopedIds };
+    }
     const result = await state.adapter.transferCandidate({
       candidateId: input.candidateId,
       intoDirectoryId: realDirId,

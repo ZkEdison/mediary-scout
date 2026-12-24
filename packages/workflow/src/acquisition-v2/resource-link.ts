@@ -1,4 +1,5 @@
 import type { ResourceType } from "../domain.js";
+import { parseAliyunShareId } from "../aliyun-drive-client.js";
 import { parseGuangYaShareUrl } from "../guangya-client.js";
 import { parsePan123ShareUrl } from "../pan123-storage-executor.js";
 import { parseQuarkShareUrl, parseUcShareUrl } from "../quark-storage-executor.js";
@@ -17,6 +18,7 @@ export function brandOfUrl(url: string): Exclude<ResourceType, "manual"> | null 
   if (!trimmed) return null;
   if (/^magnet:/i.test(trimmed)) return "magnet";
   if (parsePan115ShareUrl(trimmed) !== null) return "115";
+  if (parseAliyunShareId(trimmed) !== null) return "aliyun";
   if (parseQuarkShareUrl(trimmed) !== null) return "quark";
   if (parseUcShareUrl(trimmed) !== null) return "uc";
   if (parsePan123ShareUrl(trimmed) !== null) return "123";
@@ -34,6 +36,10 @@ export function storageProviderForResourceType(type: ResourceType | string | und
   switch (type) {
     case "115":
     case "pan115":
+      return "pan115";
+    case "aliyun":
+      // Aliyun shares are bridged into the user's own Aliyun Drive and then
+      // rapid-uploaded to 115; 115 is the actual landing drive.
       return "pan115";
     case "quark":
       return "quark";
@@ -57,6 +63,8 @@ export function candidateDriveLabel(type: ResourceType | string | undefined): st
     case "115":
     case "pan115":
       return "115";
+    case "aliyun":
+      return "阿里云盘（经 115 秒传）";
     case "quark":
       return "夸克";
     case "uc":
@@ -94,5 +102,7 @@ export function resourceLinkKey(url: string): string | null {
   if (pan123) return `pan123:${pan123.shareKey}`;
   const tianyi = parseTianyiShareUrl(url);
   if (tianyi) return `tianyi:${tianyi.shareCode}`;
+  const aliyun = parseAliyunShareId(url);
+  if (aliyun) return `aliyun:${aliyun}`;
   return null;
 }

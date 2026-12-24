@@ -389,7 +389,10 @@ export async function getAliyunDownloadUrl(
 /** Extract the share id from an alipan.com / aliyundrive.com share URL. */
 export function parseAliyunShareId(input: string): string | null {
   const trimmed = input.trim();
-  const match = /(?:https?:\/\/)?(?:www\.)?(?:alipan|aliyundrive)\.com\/s\/([A-Za-z0-9]+)/i.exec(trimmed);
+  // Anchor at the start: a lookalike host such as evilalipan.com must not be
+  // accepted as an Aliyun share (it would otherwise pass the candidate filter
+  // and fail only at transfer time).
+  const match = /^(?:https?:\/\/)?(?:www\.)?(?:alipan|aliyundrive)\.com\/s\/([A-Za-z0-9]+)/i.exec(trimmed);
   return match?.[1] ?? null;
 }
 

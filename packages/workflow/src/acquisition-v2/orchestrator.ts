@@ -934,15 +934,17 @@ function createStorageAdapter(
           workflowRunId: request.workflowRunId,
           ...(request.deadLinkStore ? { deadLinkStore: request.deadLinkStore } : {}),
         }),
-      resolveCandidate: (candidateId) => {
-        const c = registry.get(candidateId);
-        if (!c) return undefined;
-        const url = String(c.providerPayload?.["url"] ?? "");
-        const rawSize = c.providerPayload?.["sizeBytes"];
-        const sizeBytes =
-          typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize > 0 ? rawSize : undefined;
-        return { url, ...(sizeBytes === undefined ? {} : { sizeBytes }) };
-      },
+resolveCandidate: (candidateId) => {
+const c = registry.get(candidateId);
+if (!c) return undefined;
+const url = String(c.providerPayload?.["url"] ?? "");
+const rawSize = c.providerPayload?.["sizeBytes"];
+const sizeBytes =
+typeof rawSize === "number" && Number.isFinite(rawSize) && rawSize > 0 ? rawSize : undefined;
+const rawPassword = c.providerPayload?.["password"];
+const password = typeof rawPassword === "string" && rawPassword.trim().length > 0 ? rawPassword : undefined;
+return { url, ...(sizeBytes === undefined ? {} : { sizeBytes }), ...(password === undefined ? {} : { password }) };
+},
     });
   }
   return new RealStorageV2({

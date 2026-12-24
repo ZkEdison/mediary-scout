@@ -619,6 +619,8 @@ describe("normalizeResourceType — URL shape beats the declared platform", () =
     ["123", "https://www.123pan.cn/s/abcd"],
     ["tianyi", "https://cloud.189.cn/t/aARrYvVBbiMb"],
     ["guangya", "https://www.guangyapan.com/s/1961038051308896266_al17ELaa58LSIYXK"],
+    ["aliyun", "https://www.alipan.com/s/Jj3555EpX6i"],
+    ["aliyun", "https://www.aliyundrive.com/s/abc123/folder/63f9958a5f448dcec6804ef893018517d9b62fbd"],
   ])("accepts a real %s share URL", (rawType, url) => {
     expect(normalizeResourceType(rawType, url)).toBe(rawType);
   });
@@ -631,6 +633,8 @@ describe("normalizeResourceType — URL shape beats the declared platform", () =
     ["123", "https://evil.example.com/x"],
     ["tianyi", "https://evil.example.com/x"],
     ["guangya", "https://evil.example.com/s/x"],
+    ["aliyun", "https://evil.example.com/s/x"],
+    ["aliyun", "https://evilalipan.com/s/abc123"],
   ])("rejects a %s candidate whose URL is not a real share link (%s)", (rawType, url) => {
     expect(normalizeResourceType(rawType, url)).toBeNull();
   });

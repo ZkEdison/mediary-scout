@@ -49,7 +49,17 @@ export interface HaisouResourceProviderOptions {
  *  这条路放进来」这种漂移。不在分类器覆盖范围内的盘（移动/联通/蓝奏/微云/
  *  城通）返回 null，直接丢弃：留成 unknown 只会让 agent 拿到一批永远转不了
  *  的候选。 */
-const ALL_PLATFORMS = ["quark", "uc", "115", "tianyi", "123", "guangya"] as const;
+const ALL_PLATFORMS = ["quark", "uc", "115", "ali", "tianyi", "123", "guangya"] as const;
+/** 巡影 ResourceType → 海搜 platform 值（只有阿里云盘的取值不同：ali）。 */
+const HAISOU_PLATFORM_BY_TYPE: Partial<Record<ResourceType, (typeof ALL_PLATFORMS)[number]>> = {
+  quark: "quark",
+  uc: "uc",
+  "115": "115",
+  aliyun: "ali",
+  tianyi: "tianyi",
+  "123": "123",
+  guangya: "guangya",
+};
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
@@ -112,9 +122,13 @@ export class HaisouResourceProvider implements ResourceProvider {
     // `magnet` is a link kind, not a 光鸭 platform, so it contributes nothing here.
     const platformFilter = (() => {
       if (!this.allowedTypes) return {};
-      const wanted = this.allowedTypes.filter((t) =>
-        (ALL_PLATFORMS as readonly string[]).includes(t),
-      );
+      const wanted = [
+        ...new Set(
+          this.allowedTypes
+            .map((t) => HAISOU_PLATFORM_BY_TYPE[t])
+            .filter((p): p is (typeof ALL_PLATFORMS)[number] => p !== undefined),
+        ),
+      ];
       return wanted.length > 0 ? { platforms: wanted } : {};
     })();
 

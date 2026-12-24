@@ -1,4 +1,5 @@
 import { parseGuangYaShareUrl } from "./guangya-client.js";
+import { parseAliyunShareId } from "./aliyun-drive-client.js";
 import { parseQuarkShareUrl, parseUcShareUrl } from "./quark-storage-executor.js";
 import { parsePan123ShareUrl } from "./pan123-storage-executor.js";
 import { parseTianyiShareUrl } from "./tianyi-storage-executor.js";
@@ -481,6 +482,11 @@ export function normalizeResourceType(_rawType: string, url: string): ResourceTy
   // prefixes storage-115-executor will transfer.
   if (/^https?:\/\/(?:www\.)?115(?:cdn)?\.com\/s\/[A-Za-z0-9]+/.test(url)) {
     return "115";
+  }
+  // Aliyun Drive shares (alipan.com/s/<id> / aliyundrive.com/s/<id>) are
+  // transferred through the user's Aliyun Drive and rapid-uploaded to 115.
+  if (parseAliyunShareId(url) !== null) {
+    return "aliyun";
   }
   // Each of these is the SAME parser the executor transfers with, so a lookalike
   // host (evilpan.quark.cn, evil.example.com/pan.quark.cn/s/x) can never become a

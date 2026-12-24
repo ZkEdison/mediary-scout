@@ -1154,7 +1154,7 @@ export class TaskSandbox {
       if (this.storage.candidateLinkKind(candidateId) !== "share") {
         throw new Error(
           `SANDBOX_TRANSFER_UNTIL_LANDED_REQUIRES_SHARE_LINK: ${candidateId} is not a fail-loud share link ` +
-            "(115/夸克/天翼/123/光鸭 转存分享) — use transferCandidate for magnets and verify via the landing point",
+            "(115/阿里云盘/夸克/天翼/123/光鸭 转存分享) — use transferCandidate for magnets and verify via the landing point",
         );
       }
     }

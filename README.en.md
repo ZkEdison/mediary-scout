@@ -30,7 +30,7 @@ Share link → analyze → confirm → transfer / 115 rapid-upload
 
 ### Share-link import
 
-- **Aliyun Drive shares**: save the selected version into your own Aliyun Drive, read SHA1/preid, use 115 rapid-upload, then remove the temporary Aliyun copy after success.
+- **Aliyun Drive shares**: save the selected version into your own Aliyun Drive, read SHA1/preid, use 115 rapid-upload, then remove the temporary Aliyun copy after success. **Agent acquisition/replace runs also accept Aliyun share candidates** (Aliyun Drive must be connected): save into your own Aliyun Drive → rapid-upload to 115 staging → clean up the intermediate; failures are reported loud.
 - **115 shares**: supports `115.com/s/...` and `115cdn.com/s/...`, transfers directly into your 115 media-library folders.
 - Extraction codes (in the URL or entered separately), version selection, expiry errors, retries, timeouts, skipping existing files and filling missing episodes.
 - Job progress/results persist across page reloads.

@@ -162,9 +162,11 @@ describe("transferModelLine — brand transfer model in the prompt", () => {
     expect(line).not.toBe(transferModelLine({}));
   });
 
-  it("115 (default) injects no extra transfer-model line", () => {
+  it("115 gets an Aliyun-bridge transfer-model line; unknown/default stays empty", () => {
     expect(transferModelLine({})).toBe("");
-    expect(transferModelLine({ storageProvider: "pan115" })).toBe("");
+    const line = transferModelLine({ storageProvider: "pan115" });
+    expect(line).toContain("阿里云盘");
+    expect(line).toMatch(/transferUntilLanded/);
   });
 });
 

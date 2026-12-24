@@ -105,7 +105,7 @@ describe("HaisouResourceProvider", () => {
     expect(snap.candidates[0]!.type).toBe("guangya");
   });
 
-  it("drops platforms this product cannot transfer (xunlei/ali/baidu/yidong…)", async () => {
+  it("keeps ali (Aliyun bridge to 115) but drops platforms this product cannot transfer (xunlei/baidu/yidong…)", async () => {
     const p = provider(async () => okResponse([
       { platform: "xunlei", title: "a", shareUrl: "https://pan.xunlei.com/s/VP4r_ok9Ynpf94_bk17AdwsiA" },
       { platform: "ali", title: "b", shareUrl: "https://www.alipan.com/s/TxDxkWUMcnx" },
@@ -114,7 +114,11 @@ describe("HaisouResourceProvider", () => {
       { platform: "quark", title: "keep", shareUrl: "https://pan.quark.cn/s/keepme" },
     ]));
     const snap = await p.search({ keyword: "x" });
-    expect(snap.candidates.map((c) => c.providerPayload["url"])).toEqual(["https://pan.quark.cn/s/keepme"]);
+    expect(snap.candidates.map((c) => c.providerPayload["url"])).toEqual([
+      "https://www.alipan.com/s/TxDxkWUMcnx",
+      "https://pan.quark.cn/s/keepme",
+    ]);
+    expect(snap.candidates.map((c) => c.type)).toEqual(["aliyun", "quark"]);
   });
 
   it("validates the URL shape, not just the declared platform (lookalike host)", async () => {
