@@ -1,7 +1,8 @@
 # Agent 获取系统开发与交接文档
 
-> 更新：2026-12-24（1.0.0 今日最终版，运行镜像 v35，最终代码提交 `3a307d8` = tag `v1.0.0`；文档提交随后在 `release/1.0.0` 分支）
+> 更新：2026-12-24（运行镜像 **v36**；`v1.0.0` tag 仍为 `3a307d8`，后续修复/文档提交在 `release/1.0.0` 分支；当前最新代码 `029c1ff`）
 > 晚间变更：测试实例 STRM 输出目录已切换到 `/vol1/1000/strm`；旧 `strmgen` 已停用，原文件已备份并清理。
+> 23:38 修复：`type1_package_init`（全剧包）父 run 与 `_sN` 季通知的 runId 不匹配，导致 postprocess 跳过、火影 220 集没有 STRM；已修复并用人工整理补生成（当前 244 个 STRM）。
 >
 > 面向继续开发巡影「Agent 获取 / 补缺 / 转存 / 自动收尾」链路的人。
 > 现有 `docs/architecture-deep-dive.md`、`docs/workflow-product-architecture.md` 是较早/上游的整体设计资料；
@@ -192,6 +193,8 @@ Transfer attempt ... referenced an unknown candidate
 `finalizeAcquisitionRuns` 用模块级 Promise 串行化（多个获取并发时避免同时重命名/导出冲突）：
 
 1. 用 `repository.listRecentNotificationsWithAccount({since, limit:2000})` 找到这些 run 对应的 accountId；没有通知就记录 warning 并跳过（正常成功 run 一定有通知）。
+   - **必须用 `isRunOrItsSeasonRecord(entry.notification.workflowRunId, runId)` 做父 run ↔ `_sN` 季记录匹配，不能只做精确相等**（与 `pushNotificationsSince` 的过滤保持一致）。
+   - `type1_package_init`（获取全剧包，如 火影忍者）会写 5 条 run：父 `80885dba...` + 4 个季子 run `_s1.._s4`；父 run 的最终 `notifications` 写入 `_s1` 名下。旧代码用父 id 精确匹配通知 → `no notification/account found for run(s) 80885dba...` → 跳过命名/STRM，导致“已经全 4 季入库、通知也发了，但一个 STRM 都没有”。修复见 `029c1ff`；回归测试 `apps/web/lib/acquisition-postprocess.test.ts`。
 2. 对每个 account：
    - 动态 import `normalizeLibraryNaming`，`apply:true`：全库扫描 115 命名、登记/下载字幕；
    - 动态 import `strm-export`，读取 `readStrmExportSummary`；baseUrl 优先 `MEDIA_TRACK_PUBLIC_BASE_URL`，否则上次导出的 `baseUrl`；无 baseUrl 则跳过 export 并 warning；
@@ -320,13 +323,17 @@ FROM notifications ORDER BY payload->>'createdAt' DESC LIMIT 5;
 | `16b22d0` | Agent 支持阿里云盘候选（PanSou/Haisou `ali` → 跨盘桥接 → 115 staging；fail-loud） |
 | `8f2cb73` | 修复阿里云盘跨盘 attempts 使用 Agent 短别名导致 persist 失败（改用真实候选 ID） |
 | `3a307d8` | 阿里云盘死链记录与过滤（`dead_links` kind=aliyun；11 个失效分享已回填） |
+| `320999d` | 安全清理：移除上游脚本硬编码 Prowlarr key / UC 测试 token，新增 `scripts/check-secrets.mjs` + `npm run check:secrets`；AGENTS 凭据红线 |
+| `d3867da` | 测试实例 STRM 输出切到 `/vol1/1000/strm`，清理旧 strmgen 产物并重新导出（文档） |
+| `cfa6af7` | `AGENTS.md` 纳入版本控制；`d2c2a06` 标注上游历史旧 token 无需处理 |
+| `029c1ff` | 修复 `type1_package_init` 父 run → `_sN` 季通知匹配，恢复全剧包自动命名 + STRM 导出 |
 
 验证数据（最终状态）：
 
-- 新聊斋 S01 E01–E22 全部入库（22/22 已播）；E23–E40 未播；
-- `episode_copies = 23`（含柯南 1）；`drive_file_index = 30`；STRM = 23；字幕 = 0；
-- v35 运行在 3010，`BUILD_COMMIT=share-import-v35`，镜像 `e12c246cf780...`，health/import/show 均 200；
-- 晚间 23:04 把 STRM 输出切到 `/vol1/1000/strm` 并全量重建：旧 `strmgen` 文件全部清掉，当前仅 23 个巡影 STRM + manifest；`strmgen` 容器已停止并移除（源文件与备份保留）；旧 appdata STRM 目录已清空。
+- 新聊斋 S01 E01–E22 全部入库；`火影忍者 (2002)` S01–S04 共 52+52+54+62 = 220 集全部入库；另有柯南、欢迎来龙餐馆 2 部电影；
+- `media_titles = 4`；`tracked_seasons = 7`；`episode_copies = 244`；`drive_file_index = 257`（244 video + 13 dir）；STRM = 244；字幕 = 0；
+- v36 运行在 3010，`BUILD_COMMIT=share-import-v36`，health/import/show 均 200；
+- 晚间 23:04 把 STRM 输出切到 `/vol1/1000/strm` 并全量重建；23:38 人工 LitePan 整理 221 项（220 火影视频 + 欢迎来龙餐馆 1 个视频）后重导：当前 245 个文件 = 244 个 `.strm` + manifest；`strmgen` 容器已停止并移除（源文件与备份保留）；旧 appdata STRM 目录已清空。
 - workflow 测试：185 文件、2507 passed、17 skipped；
 - 新增：`apps/web/lib/aliyun-agent-transfer.test.ts`（3 tests）和 `multi-drive-storage.test.ts` 的阿里云盘 alias/dead-link 回归。
 
@@ -335,6 +342,7 @@ FROM notifications ORDER BY payload->>'createdAt' DESC LIMIT 5;
 - 12 个真实匹配的阿里云盘合集候选全部是死链（`share_link is cancelled` / `forbidden`），E01–E05 最终是通过 115 单集补齐的；所以阿里云盘**成功转存**还没有真实成功样本，但失败/死链/持久化链路跑过了。
 - 海搜充值后恢复；本轮部分关键词 `pansou degraded`（海搜健康），不影响最终补齐。
 - `[dead-link] filtered 3` 那次实际运行是 v34（识别 115 死链）；v35 的阿里云盘死链过滤目前只有单元测试 + 11 条回填数据，待下次有缺失集时再真实过滤。**部署 v35 时曾因提前杀掉 deploy helper 导致新容器停在 Created、旧 v34 继续跑；已重新 compose 成功并确认 v35。**
+- **火影 220 集质量备注**：当前来自 115 Haisou 候选 `火影忍者 (2002)`（168.1 GiB，220 集，平均约 783 MiB/集，约 4.4 Mbps；文件名 `WEB-DL.4k.H265`，S01 部分 `AAC-HDCTV`）。它虽标 4K，但属于低码率/近似超分 4K；Agent 先试了阿里云盘 17GB `火影忍者1-220国日双语`（28 个文件全部丢弃），再试的 115 候选 18 链接过期，最后选中该 168GB 包，覆盖 220 集后即停止，没有再比较更大码率包（如 `火影忍者TV全4k超分` 115 2080GB、`火影忍者大全集` 115 782GB、`火影忍者 4k【完整】` aliyun 467GB、`火影忍者 4K修复典藏版720集` aliyun 549GB 等；多含 720 集/疾风传）。要换高清需另行确认（会删旧库并重新转存大包）。
 
 ## 8. 构建、测试与部署
 
@@ -374,11 +382,11 @@ node node_modules/vitest/vitest.mjs run `
 - 数据：`/vol1/@appdata/mediary-scout-test/data/web` → `/app/data`
 - STRM：`/vol1/1000/strm` → `/app/strm`（2026-12-24 晚切换；`wizard_strm_dir` 在 docker `.env` 与 `@appconf` 的 `fnos-compose.env` 中均已改为该路径）
 - 远端工作目录：`/vol1/@appshare/OpenCode/projects/mediary-scout-test-src/rebuild4`（helper 挂 `/work`）
-- 当前镜像：`mediary-scout-fnos-web:latest`（v35，`e12c246cf780`）
+- 当前镜像：`mediary-scout-fnos-web:latest`（v36，`BUILD_COMMIT=share-import-v36`；旧 `prev-share-v36` 为 v35）
 
 部署大致步骤（历史脚本在 `/work/deploy-share-import-v35.sh` 等）：
 
-1. 处理 `standalone` 包：把 `apps/web/.next/standalone` + `.next/static` + `public` + `scripts/reset-password.mjs` 复制成 tar.gz；写 `BUILD_COMMIT`（例如 `share-import-v35`）；剔除 sharp/sqlite 等平台相关包；
+1. 处理 `standalone` 包：把 `apps/web/.next/standalone` + `.next/static` + `public` + `scripts/reset-password.mjs` 复制成 tar.gz；写 `BUILD_COMMIT`（例如 `share-import-v36`）；剔除 sharp/sqlite 等平台相关包；
 2. 上传到 rebuild4，在 helper（`docker.1ms.run/library/docker:cli`，挂 docker.sock + rebuild4 + 只读 appcenter）里：
    - `docker tag` 旧 `latest` → `prev-share-vNN`；
    - 用临时容器替换 `/app`，`docker commit --change 'CMD ["node","apps/web/server.js"]'` 成新 `latest`；
@@ -448,7 +456,7 @@ gh release edit v1.0.0 --title "巡影 1.0.0（今日最终版）" --notes-file 
 | 新增转存方式 | `ports.ts AcquisitionDriveContext` → `multi-drive-storage.ts transferCandidate` → `orchestrator.ts` 的 resolveCandidate → `aliyun-agent-transfer.ts` 可参考 |
 | Agent 提示/规则 | `task-agents.ts`、`skill.ts`、`agent-loop.ts` 工具描述、`interrogation.ts` |
 | 候选/attempt 持久化失败 | `repository.ts validateWorkflowRunSnapshot`；检查 attempt.candidateId 是否真实 ID |
-| 自动收尾不触发 | `workflow-runtime.ts finalizeAgentAcquiredRuns` 的调用点、run 状态、通知创建时间与 `since` |
+| 自动收尾不触发 | `workflow-runtime.ts finalizeAgentAcquiredRuns` 的调用点、run 状态、通知创建时间与 `since`；type1 全剧包重点看 `acquisition-postprocess.ts` 是否用 `isRunOrItsSeasonRecord` 匹配父 run 与 `_sN` 通知（`_s1` 是通知的实际 workflowRunId） |
 | 命名/字幕不对 | `library-normalize.ts`、`share-import-library.ts`（字幕幂等）、`share-import.ts` |
 | STRM 不更新/不删旧 | `apps/web/lib/strm-export.ts` → `packages/workflow/src/strm-export.ts writeStrmExport`（manifest 规则） |
 | 115 索引不更新 | `library-normalize.ts` 尾部 → `drive-index-realtime.ts`；03:30 全量 `drive-index-sync.ts` |
