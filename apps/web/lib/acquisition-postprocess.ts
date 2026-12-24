@@ -1,4 +1,4 @@
-import type { WorkflowRepository } from "@media-track/workflow";
+import { isRunOrItsSeasonRecord, type WorkflowRepository } from "@media-track/workflow";
 
 /**
  * Post-processing for Agent acquisitions, independent of push notifications.
@@ -36,7 +36,16 @@ export async function finalizeAcquisitionRuns(input: {
       .catch(() => []);
     const accountIds = new Set<string>();
     for (const entry of recent) {
-      if (runIds.has(entry.notification.workflowRunId)) accountIds.add(entry.accountId);
+      // Notifications for a parent run can be tagged with a per-season child id:
+      // type1_package_init (full-series pack) returns the parent run id, while
+      // its series_initialized notification is written under `<parent>_s1`.
+      // Reuse the same parent→season matching the notification pusher uses.
+      for (const runId of runIds) {
+        if (isRunOrItsSeasonRecord(entry.notification.workflowRunId, runId)) {
+          accountIds.add(entry.accountId);
+          break;
+        }
+      }
     }
     if (accountIds.size === 0) {
       console.warn(`[acquisition-postprocess] no notification/account found for run(s) ${[...runIds].join(",")}`);
