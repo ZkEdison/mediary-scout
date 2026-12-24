@@ -6,8 +6,17 @@ import {
   PanSouResourceProvider,
 } from "@media-track/workflow";
 
-const PROWLARR = { baseURL: "http://192.168.100.1:9696", apiKey: "d5dd35656d9e4287b16613e033ed52c6" };
-const PANSOU = "http://192.168.100.1:8888";
+// Credentials/addresses come from the environment (or ignored .env); never
+// hardcode a real Prowlarr API key in a tracked test script.
+const PROWLARR = {
+  baseURL: process.env.PROWLARR_BASE_URL ?? "http://127.0.0.1:9696",
+  apiKey: process.env.PROWLARR_API_KEY ?? "",
+};
+if (!PROWLARR.apiKey) {
+  console.error("PROWLARR_API_KEY is required (set it in the environment or ignored .env)");
+  process.exit(1);
+}
+const PANSOU = process.env.PANSOU_BASE_URL ?? "http://127.0.0.1:8888";
 
 async function main() {
   const prowlarr = new ProwlarrResourceProvider(PROWLARR);

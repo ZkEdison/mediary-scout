@@ -3,8 +3,9 @@ import { NextRequest } from "next/server";
 import { GET } from "./route";
 
 // The real UC content shape: an unpkg-style opaque path + client_id + uc_biz_str.
+// Token value is a placeholder; never paste a live QR-login token into a fixture.
 const LIVE_CONTENT =
-  "https://su.uc.cn/1_n0ZCv?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token=sta32633312n4a4648fv9sw0zdndbbdn&client_id=381&uc_biz_str=S%3Acustom%7CC%3Atitlebar_fix";
+  "https://su.uc.cn/1_n0ZCv?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token=test-token&client_id=381&uc_biz_str=S%3Acustom%7CC%3Atitlebar_fix";
 
 function req(content?: string) {
   const url = new URL("http://localhost/api/uc/qrcode/image");

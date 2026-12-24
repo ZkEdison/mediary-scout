@@ -35,9 +35,15 @@ const keyword = process.argv[2] ?? "Oppenheimer 2023";
 const testRoot = process.env.MEDIA_TRACK_115_TEST_ROOT_CID;
 const TOP_N = 6;
 
+const prowlarrBaseURL = process.env.PROWLARR_BASE_URL ?? "http://127.0.0.1:9696";
+const prowlarrApiKey = process.env.PROWLARR_API_KEY ?? "";
+if (!prowlarrApiKey) {
+  console.error("PROWLARR_API_KEY is required (set it in the environment or ignored .env)");
+  process.exit(1);
+}
 const prowlarr = new ProwlarrResourceProvider({
-  baseURL: "http://192.168.100.1:9696",
-  apiKey: "d5dd35656d9e4287b16613e033ed52c6",
+  baseURL: prowlarrBaseURL,
+  apiKey: prowlarrApiKey,
 });
 const storage = createProtectedPan115CookieStorageExecutorFromEnv({ env: process.env });
 

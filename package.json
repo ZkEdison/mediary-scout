@@ -12,6 +12,7 @@
     "build:web": "npm run build:workflow && next build apps/web",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:secrets": "node scripts/check-secrets.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0"
   },

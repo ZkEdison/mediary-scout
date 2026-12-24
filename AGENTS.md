@@ -40,6 +40,23 @@ node node_modules/vitest/vitest.mjs run packages/workflow/tests
 - 新增跨品牌/旁路转存时，`TransferAttempt.candidateId` 必须用真实候选 ID（不是 `s7-1` 这类 Agent 短别名）。
 - STRM 导出只删除上一份 manifest 中的旧文件，不自动删除 manifest 之外的 `.strm`；清理目录前先确认归属与 manifest。
 
+## token / 凭据红线（提交前必查）
+
+- **禁止提交真实 token/凭据，或任何可识别它们的信息**：
+  - 115 Cookie、阿里云盘 refresh token、STRM access token、Haisou / Prowlarr / LLM API Key、GitHub token、数据库密码；
+  - 带 token 的 URL、二维码/登录 token、带 token 或 cookie 的截图、日志、JSON、数据库导出/备份、`.env`；
+  - 文档/测试/注释里的真实值、前后缀、掩码片段、长度或“第几行”之类的提取信息也不行。
+- 代码/测试/文档只能写占位符（`<API_KEY>`、`test-token`、`idr_test`）或环境变量名；脚本读取凭据一律 `process.env.*` 或 ignored `.env`。
+- **每次提交前必须运行**：
+
+```powershell
+npm run check:secrets   # = node scripts/check-secrets.mjs；扫描 tracked + staged 文件
+git diff --cached       # 人工确认没有 token 相关值/截图/日志/备份
+```
+
+- 发现真实凭据：先从工作区/暂存区移除并**轮换该凭据**，再提交；不能只删文件就认为安全。若已经推到远端，按已泄漏处理。
+- 已知上游遗留（2026-12-24 已从当前文件移除，但仍在旧 Git 历史里）：两个 `scripts/prowlarr-*` 脚本曾硬编码一个旧 Prowlarr API key（**与当前 DB 里的 Prowlarr key 不同**）；`apps/web/app/api/uc/qrcode/image/route.test.ts` 曾带一个真实 UC 登录内容形状的 token。旧 key 若仍有效请轮换；历史提交 `25221b5`、`cc79421`、`7ddd472`、`be16c8d` 中仍可检索到。
+
 ## 待办优先级
 
 1. 每周清理已取消追踪的 115 目录（7 天宽限；尚未实现；用户说暂不急）
