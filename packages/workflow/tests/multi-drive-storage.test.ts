@@ -233,6 +233,60 @@ describe("MultiDriveStorageV2 — lazy per-drive staging, brand/storageId routin
     expect(coordinator.driveOfFile(landed.materializedFileIds[0]!)).toBe("cs_115_large");
   });
 
+  it("records Aliyun bridge attempts under the real candidate id (not the agent's short alias)", async () => {
+    const sim115 = new Storage115Simulator({ packs: {} });
+    const drive = makeDrive({
+      storageId: "cs_115",
+      provider: "pan115",
+      label: "115 网盘",
+      sim: sim115,
+    });
+    const bridgeCalls: Array<{ candidateId: string; url: string; targetStorageId: string }> = [];
+    drive.transferAliyunShare = async (input) => {
+      bridgeCalls.push({
+        candidateId: input.candidateId,
+        url: input.url,
+        targetStorageId: input.targetStorageId,
+      });
+      return { status: "failed", materializedFileIds: [], providerMessage: "分享已取消" };
+    };
+    const coordinator = new MultiDriveStorageV2({
+      drives: [drive],
+      target: {
+        kind: "movie",
+        categoryKey: "movies",
+        title: "测试电影",
+        year: 2026,
+        tmdbId: 999001,
+        seasons: [1],
+        workflowRunId: "run_aliyun",
+      },
+      buildDriveAdapter: () => sim115,
+      resolveCandidate: (id) =>
+        id === "s7-1"
+          ? { id: "real-ali-1", url: "https://www.alipan.com/s/Abc123" }
+          : undefined,
+    });
+    const result = await coordinator.transferCandidate({
+      candidateId: "s7-1",
+      intoDirectoryId: MULTI_DRIVE_STAGING_HANDLE,
+    });
+    expect(result).toMatchObject({ status: "failed", materializedFileIds: [], providerMessage: "分享已取消" });
+    expect(bridgeCalls).toHaveLength(1);
+    expect(bridgeCalls[0]).toMatchObject({
+      candidateId: "real-ali-1",
+      url: "https://www.alipan.com/s/Abc123",
+      targetStorageId: "cs_115",
+    });
+    const persisted = coordinator.attempts();
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]).toMatchObject({
+      candidateId: "real-ali-1",
+      status: "failed",
+      providerMessage: "分享已取消",
+    });
+  });
+
   it("protects unmovedFileIds per drive during cleanupMaterializedStagings", async () => {
     const sim115 = new Storage115Simulator({
       packs: { c115: { files: [{ path: "Ep01.mkv", sizeBytes: 1000 }] } },

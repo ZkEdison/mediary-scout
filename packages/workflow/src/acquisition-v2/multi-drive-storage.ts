@@ -41,6 +41,8 @@ export interface MultiDriveTargetSpec {
 }
 
 export interface MultiDriveCandidateInfo {
+  /** Real provider candidate id (the agent may pass a short alias like s7-1). */
+  id?: string;
   url: string;
   sizeBytes?: number;
   password?: string;
@@ -532,13 +534,22 @@ export class MultiDriveStorageV2 implements StorageV2 {
           "SANDBOX_ALIYUN_TRANSFER_UNAVAILABLE: 当前 115 驱动没有配置阿里云盘中转（请确认实例已连接阿里云盘）",
         );
       }
+      // Agents see short aliases (s7-1); persisted transfer_attempts and
+      // resource_snapshots use the REAL candidate id. Record/forward the real
+      // id or run persistence rejects the attempt as an unknown candidate.
+      const realCandidateId = candidateInfo?.id ?? input.candidateId;
       const result = await bridge({
-        candidateId: input.candidateId,
+        candidateId: realCandidateId,
         url: candidateInfo!.url,
         ...(candidateInfo?.password ? { password: candidateInfo.password } : {}),
         intoDirectoryId: realDirId,
         targetStorageId: state.drive.storageId,
       });
+      if (result.status !== "succeeded") {
+        console.warn(
+          `[aliyun-bridge] candidate ${realCandidateId} failed: ${result.providerMessage ?? "unknown error"}`,
+        );
+      }
       const scopedIds = result.materializedFileIds.map((fid) => {
         const scoped = this.scopedId(state.drive.storageId, fid);
         this.fileToDrive.set(scoped, state.drive.storageId);
@@ -547,7 +558,7 @@ export class MultiDriveStorageV2 implements StorageV2 {
       this.crossAttempts.push({
         id: `${this.target.workflowRunId}_transfer_aliyun_${this.crossAttempts.length + 1}`,
         workflowRunId: this.target.workflowRunId,
-        candidateId: input.candidateId,
+        candidateId: realCandidateId,
         status: result.status,
         providerMessage: result.providerMessage ?? "",
         materializedFileIds: scopedIds,
