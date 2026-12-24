@@ -1,0 +1,47 @@
+# AGENTS.md — 巡影开发速查
+
+给后续接手本仓库的编程 Agent / 开发者。完整背景与逐条排障见 [docs/agent-development.md](docs/agent-development.md)。
+
+## 先读
+
+1. [README.md](README.md)：产品、1.0.0 部署、STRM/索引/阿里云盘行为
+2. [docs/agent-development.md](docs/agent-development.md)：**Agent 获取链路、自动收尾、候选/死链、部署和已知坑**
+3. [docs/deploy-1.0.0.md](docs/deploy-1.0.0.md)：部署与 FPK 说明
+
+## 当前状态（2026-12-24 最终版）
+
+- 分支：`release/1.0.0`；tag：`v1.0.0`；最终代码提交：`3a307d8`（文档提交随后在分支上）
+- 测试实例：`http://100.110.143.88:3010`（飞牛 FPK 测试实例 `mediary-scout-test`，保留）
+- 运行镜像：`mediary-scout-fnos-web:latest`（v35，`e12c246cf780`，`BUILD_COMMIT=share-import-v35`）
+- 数据：`/vol1/@appdata/mediary-scout-test/data`；STRM：`/vol1/1000/strm`（2026-12-24 晚切换，`wizard_strm_dir` 已改；旧 appdata strm 已清）
+- GitHub Release：`巡影 1.0.0（今日最终版）`，FPK 已重建（SHA-256 `bd7768...8047`）
+- `strmgen` 已停用并移除容器（源文件 `/vol1/@appshare/OpenCode/projects/strmgen` 与旧 STRM 备份 `/work/backup-strmgen-20261224-2305.tar.gz` 保留）；`/vol1/1000/strm` 现在是巡影的 STRM 输出目录；`/vol1/@appshare/SmartStrm` 是另一个 app。
+
+## 常用命令
+
+```powershell
+$env:PATH = "C:\Users\administered\.workbuddy\binaries\node\versions\24.14.0;$env:PATH"
+Set-Location C:\code\mediary-scout-main\mediary-scout-main
+
+npm run build:workflow
+node node_modules/typescript/bin/tsc -p apps/web/tsconfig.json --noEmit
+$env:NODE_OPTIONS="--max-old-space-size=3072"; $env:NEXT_TELEMETRY_DISABLED="1"
+npm run build:web
+node node_modules/vitest/vitest.mjs run packages/workflow/tests
+```
+
+部署到测试实例前先读 `docs/agent-development.md` §8。**关键：deploy helper 必须等到运行结束（Running=false）再删除；部署后必须确认 `/app/BUILD_COMMIT` 和容器 Running/healthy，不要只看 health 200（旧容器还在时也会 200）。**
+
+## 硬约束
+
+- 不输出/提交任何凭据（115 Cookie、阿里云盘 token、STRM token、API keys、DB/gh 密码）。
+- 不动运行中的 `mediary-scout-test-*`、`prowlarr`、`cloudflared`、`v2raya`、`cli-proxy-api`；`/vol1/1000/strm` 是巡影 STRM 输出，清理前先备份。
+- Agent 收尾（命名 + 字幕 + STRM）在 `workflow-runtime.ts` 的 `finalizeAgentAcquiredRuns`，必须在 `pushNotificationsSince` 之前，但**不要挂进通知 hook**。
+- 新增跨品牌/旁路转存时，`TransferAttempt.candidateId` 必须用真实候选 ID（不是 `s7-1` 这类 Agent 短别名）。
+- STRM 导出只删除上一份 manifest 中的旧文件，不自动删除 manifest 之外的 `.strm`；清理目录前先确认归属与 manifest。
+
+## 待办优先级
+
+1. 每周清理已取消追踪的 115 目录（7 天宽限；尚未实现；用户说暂不急）
+2. 阿里云盘成功转存的真实样本验证 & 大合集只取所需文件/空间预检
+3. 可选：Haisou 关键词缓存、STRM 孤儿清理、115 索引删除即时对账
