@@ -42,9 +42,13 @@ Install, open it, connect a drive and add an AI model in Settings, then search a
 
 ### Docker (NAS / router / server)
 
+> **Deploying the 1.0.0 branch:** see [Deploy 1.0.0 (Chinese)](docs/deploy-1.0.0.md) for Docker Compose source builds, the fnOS ARM FPK flow, environment variables, backup/upgrade steps and uninstall cautions.
+
 ```bash
-git clone https://github.com/fancydirty/mediary-scout && cd mediary-scout
-docker compose up -d
+git clone -b release/1.0.0 https://github.com/ZkEdison/mediary-scout.git && cd mediary-scout
+cp .env.example .env
+# Edit .env: at least WEB_PORT, MEDIA_TRACK_STRM_HOST_DIR and MEDIA_TRACK_PUBLIC_BASE_URL
+docker compose up -d --build web postgres pansou
 ```
 
 Open `http://<host>:3000` and configure it in Settings. Later updates are one click in **Settings → 更新**, or daily on a schedule you set. Build mirrors for mainland China, remote access via Tailscale / Cloudflare Tunnel, multi-user, backups, and a prompt that lets an AI agent deploy it for you are all in the **[deploy guide](docs/deploy.md)** (Chinese).
@@ -73,6 +77,7 @@ Per-drive resource counts, and why only these six: [Cloud drive comparison](http
 
 ## More docs
 
+- [Deploy 1.0.0 (Chinese)](docs/deploy-1.0.0.md): Docker Compose, fnOS ARM FPK, environment variables, backup and upgrades
 - [Official Website (English)](https://mediaryscout.app/en/) · [Guides & Tutorials Hub](https://mediaryscout.app/guides/) · [Mediary Scout vs. MoviePilot / Sonarr](https://mediaryscout.app/compare/mediary-scout-vs-moviepilot-sonarr/)
 - [Built-in Virtual Emby](docs/virtual-emby.md) (Chinese): zero STRM, zero FUSE mounts, zero library scans — stream all six drives and external subtitles directly
 - [Deploy guide](https://mediaryscout.app/guides/docker-nas-deploy/) ([repo docs](docs/deploy.md))

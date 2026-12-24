@@ -43,9 +43,13 @@
 
 ### Docker（NAS / 软路由 / 服务器）
 
+> **部署 1.0.0 分支**：先看 [1.0.0 部署指南](docs/deploy-1.0.0.md)，包含 Docker Compose 从源码构建、飞牛 fnOS ARM FPK 安装、环境变量、备份/升级和卸载注意事项。
+
 ```bash
-git clone https://github.com/fancydirty/mediary-scout && cd mediary-scout
-docker compose up -d
+git clone -b release/1.0.0 https://github.com/ZkEdison/mediary-scout.git && cd mediary-scout
+cp .env.example .env
+# 编辑 .env：至少确认 WEB_PORT、MEDIA_TRACK_STRM_HOST_DIR、MEDIA_TRACK_PUBLIC_BASE_URL
+docker compose up -d --build web postgres pansou
 ```
 
 打开 `http://<主机IP>:3000`，在设置里配置。以后在 **设置 → 更新** 里一键升级，也可以设成每天自动更新。国内构建加速、Tailscale / Cloudflare Tunnel 远程访问、多用户、备份，以及让 AI agent 替你部署的提示词，都在 **[部署指南](docs/deploy.md)**。
@@ -74,6 +78,7 @@ docker compose up -d
 
 ## 更多文档
 
+- [1.0.0 部署指南](docs/deploy-1.0.0.md)：Docker Compose 源码部署、飞牛 fnOS ARM FPK 安装、环境变量、备份与升级
 - [官网指南中心](https://mediaryscout.app/guides/)：[NAS / Docker 部署教程](https://mediaryscout.app/guides/docker-nas-deploy/) · [网盘与搜索源配置](https://mediaryscout.app/guides/cloud-drive-setup/) · [与 MoviePilot / Sonarr 对比](https://mediaryscout.app/compare/mediary-scout-vs-moviepilot-sonarr/)
 - [飞牛 OS 使用 STRM + 字幕](docs/strm-feiniu.md)：把已获取的 115 影视导出为 `.strm` 与外挂字幕，交给飞牛影视扫描
 - [部署指南](docs/deploy.md)

@@ -3,8 +3,10 @@
 本文说明如何构建、安装、验证和卸载 **巡影（测试）** 的飞牛 fnOS ARM `.fpk` 开发测试包。它**不是**正式发布包：未签名、仅供自用测试，默认使用独立端口、独立容器、独立数据/STRM 目录，**不会碰现有 `mediary-scout` 部署与 `strmgen` 容器**。
 
 > 目标环境：R4s / Rockchip RK3399 / ARM64 / 4GB RAM / fnOS 1.2.1202 / 单卷 `/vol1`。  
-> 包信息：`appname=mediary-scout-test`、`version=2026.11.29`、`platform=arm`、显示名「巡影（测试）」、默认端口 **3010**。  
+> 包信息：`appname=mediary-scout-test`、`version=1.0.0`、`platform=arm`、显示名「巡影（测试）」、默认端口 **3010**。  
 > 本 FPK 只包含编排、生命周期、向导、图标和 PanSou 频道配置；**不包含 Docker 镜像**，不包含 `updater` / `cloudflared`。
+>
+> 1.0.0 的通用 Docker Compose / FPK 部署步骤见 [deploy-1.0.0.md](deploy-1.0.0.md)。**卸载或重装前务必备份数据库和 STRM**：实测应用中心卸载可能清理 `/vol1/@appdata/mediary-scout-test`，不能只依赖卸载脚本保留数据。
 
 ## 1. 边界与安全约定（先读）
 
