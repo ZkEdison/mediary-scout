@@ -99,7 +99,7 @@ See **[docs/fnos-fpk.md](docs/fnos-fpk.md)** and **[docs/deploy-1.0.0.md](docs/d
 - The built-in **Virtual Emby server is not included** in this branch; playback uses STRM + 302 or your own media server.
 - No desktop app release is published on this branch; use Docker Compose or the fnOS FPK.
 - 1.0.0 validates the **115 library + Aliyun/115 share-import** path. Upstream code for other drives and Agent search/acquisition remains in the repo but is not covered by this release validation.
-- Share imports automatically normalize and sync STRM; Agent acquisitions do not have an automatic normalization hook yet — run “预览 LitePan 整理” manually after them.
+- Share imports and successful Agent acquisitions both run LitePan normalization, subtitle scanning and STRM sync automatically; failed/no-coverage runs do not trigger post-processing. This automatic pass does not rebuild the 115 file index (indexing still runs daily at 03:30 or manually).
 - Sidecar subtitles exist only where the source provides them; embedded subtitles are not extracted. The 115 share analyzer may show a file count of 0 when the share root is a folder; importing still works.
 - No public Docker/GHCR image is published with the Release yet; build the image locally or obtain it from the publisher.
 

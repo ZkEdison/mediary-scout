@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { LanguageModel } from "ai";
 import { isAgentMemoryEnabled } from "./agent-memory-server";
+import { finalizeAcquisitionRuns } from "./acquisition-postprocess";
 import { cache } from "react";
 import {
   checkLoginAllowed,
@@ -1179,6 +1180,40 @@ export function __resetPanSouHealthCacheForTests(): void {
 /** Claim and run the next queued run. The in-process worker passes `claim` (its drive
  *  filter and claim callback) so several runs can go at once, never two on one drive;
  *  without it the oldest claimable run is taken, as before. */
+/**
+ * Agent acquisition post-processing (non-notification hook): after a queued run
+ * or patrol run actually acquired files, normalize 115 names / land subtitles
+ * and re-export STRM BEFORE pushNotificationsSince refreshes media servers.
+ * Only succeeded/partial runs are processed; failures and no_coverage are left
+ * untouched. Serialized inside finalizeAcquisitionRuns.
+ */
+async function finalizeAgentAcquiredRuns(
+  startedAt: string,
+  outcomes: ReadonlyArray<{ status?: string; workflowStatus?: string; workflowRunId?: string }>,
+): Promise<void> {
+  const runIds = outcomes
+    .filter(
+      (outcome) =>
+        outcome.status === "ran" &&
+        (outcome.workflowStatus === "succeeded" || outcome.workflowStatus === "partial") &&
+        typeof outcome.workflowRunId === "string" &&
+        outcome.workflowRunId.length > 0,
+    )
+    .map((outcome) => outcome.workflowRunId as string);
+  if (runIds.length === 0) return;
+  try {
+    await finalizeAcquisitionRuns({
+      repository: getWorkflowRepository(),
+      since: startedAt,
+      workflowRunIds: runIds,
+    });
+  } catch (error) {
+    console.warn(
+      `[acquisition-postprocess] finalize failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 export async function runNextQueuedWorkflow(claim?: QueueClaimOptions) {
   // An update is about to replace this process: start nothing new. Queued runs stay
   // queued and run on the new version.
@@ -1237,6 +1272,7 @@ async function runNextQueuedWorkflowNow(claim: QueueClaimOptions | undefined) {
     ...claimOption,
   });
   if (type2.status !== "idle") {
+    await finalizeAgentAcquiredRuns(startedAt, [type2]);
     await pushNotificationsSince(repository, startedAt, { workflowRunId: type2.workflowRunId });
     return type2;
   }
@@ -1260,6 +1296,7 @@ async function runNextQueuedWorkflowNow(claim: QueueClaimOptions | undefined) {
     ...claimOption,
   });
   if (series.status !== "idle") {
+    await finalizeAgentAcquiredRuns(startedAt, [series]);
     await pushNotificationsSince(repository, startedAt, { workflowRunId: series.workflowRunId });
     return series;
   }
@@ -1282,6 +1319,7 @@ async function runNextQueuedWorkflowNow(claim: QueueClaimOptions | undefined) {
     ...claimOption,
   });
   if (movie.status !== "idle") {
+    await finalizeAgentAcquiredRuns(startedAt, [movie]);
     await pushNotificationsSince(repository, startedAt, { workflowRunId: movie.workflowRunId });
     return movie;
   }
@@ -1308,6 +1346,7 @@ async function runNextQueuedWorkflowNow(claim: QueueClaimOptions | undefined) {
     ...syncOption(),
   });
   if (replace.status !== "idle") {
+    await finalizeAgentAcquiredRuns(startedAt, [replace]);
     await pushNotificationsSince(repository, startedAt, { workflowRunId: replace.workflowRunId });
     return replace;
   }
@@ -2397,6 +2436,7 @@ async function runScheduledType3Now(options?: { force?: boolean }): Promise<Sche
           JSON.stringify({ date: claimDate, slots: priorClaims }),
         );
       }
+      await finalizeAgentAcquiredRuns(startedAt, result);
       await pushNotificationsSince(repository, startedAt, { sweep: true });
       return { skipped: "update_in_progress" as const, outcomes: result };
     };
@@ -2418,6 +2458,7 @@ async function runScheduledType3Now(options?: { force?: boolean }): Promise<Sche
     // checks: either way the new version should run today's sweep, so do not mark it done.
     if (heldBack || !mayStartRun()) return await stopForUpdate();
     await repository.setSetting(LAST_SWEEP_COMPLETED_AT_SETTING_KEY, new Date().toISOString());
+    await finalizeAgentAcquiredRuns(startedAt, result);
     await pushNotificationsSince(repository, startedAt, { sweep: true });
     return { outcomes: result };
   } catch (error) {
