@@ -45,6 +45,9 @@ export async function landImportedSubtitles(input: {
   const accountHash = createHash("sha256").update(input.accountId).digest("hex").slice(0, 12);
   const mediaType = input.mediaType;
   const seasonNumber = mediaType === "movie" ? 0 : Math.max(1, Math.trunc(input.seasonNumber ?? 1));
+  const existingRows = repository.listLocalSubtitles
+    ? await repository.listLocalSubtitles({ accountId: input.accountId, tmdbId: input.tmdbId, mediaType }).catch(() => [])
+    : [];
   let landed = 0;
   for (const subtitle of input.subtitles) {
     const extMatch = /\.(srt|ass|ssa|vtt|sup)$/i.exec(subtitle.name);
@@ -68,9 +71,15 @@ export async function landImportedSubtitles(input: {
             : language === "jpn"
               ? "日本語"
               : "外挂字幕";
-    const id = `share_${randomUUID()}`;
+    // Reuse an existing row for the same episode/language/ext so re-scanning a
+    // 115 folder heals missing local files without creating duplicate subtitle
+    // entries.
+    const existing = existingRows.find(
+      (row) => row.episodeCode === episodeCode && row.language === language && row.ext === ext,
+    );
+    const id = existing?.id ?? `share_${randomUUID()}`;
     const seasonSeg = `s${String(seasonNumber).padStart(2, "0")}`;
-    const storageKey = `${accountHash}/${mediaType}_${input.tmdbId}/${seasonSeg}/${id}.${ext}`;
+    const storageKey = existing?.storageKey ?? `${accountHash}/${mediaType}_${input.tmdbId}/${seasonSeg}/${id}.${ext}`;
     const dest = resolveLocalSubtitleFilePath(rootDir, storageKey);
     await mkdir(dest.slice(0, Math.max(dest.lastIndexOf("/"), dest.lastIndexOf("\\"))), { recursive: true });
     await writeFile(dest, subtitle.data);
@@ -94,7 +103,7 @@ export async function landImportedSubtitles(input: {
       sha256,
       source: "upload",
       sourceRef: "share-import",
-      createdAt: new Date().toISOString(),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     await repository.upsertLocalSubtitle(record);
     landed += 1;

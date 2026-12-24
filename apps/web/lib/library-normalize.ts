@@ -26,6 +26,16 @@ export interface NormalizeRename {
   episodeCode?: string;
 }
 
+interface SubtitleCandidate {
+  fileId: string;
+  to: string;
+  title: string;
+  tmdbId: number;
+  mediaType: "tv" | "anime" | "movie";
+  seasonNumber: number;
+  episodeCode: string;
+}
+
 export interface NormalizeLibraryResult {
   ok: boolean;
   message: string;
@@ -115,6 +125,7 @@ export async function normalizeLibraryNaming(
   const plan: NormalizeRename[] = [];
   const skippedTitles: string[] = [];
   const errors: string[] = [];
+  const subtitleCandidates: SubtitleCandidate[] = [];
   let subtitlesLanded = 0;
   let titlesTouched = 0;
 
@@ -237,6 +248,15 @@ export async function normalizeLibraryNaming(
             continue;
           }
           plannedSubtitleTargets.add(targetKey);
+          subtitleCandidates.push({
+            fileId: itemId(item),
+            to,
+            title: title.title,
+            tmdbId: title.tmdbId,
+            mediaType: title.type,
+            seasonNumber,
+            episodeCode: code,
+          });
           if (itemName(item) !== to) {
             plan.push({ kind: "subtitle", fileId: itemId(item), from: itemName(item), to, title: title.title, episodeCode: code });
           }
@@ -285,24 +305,24 @@ export async function normalizeLibraryNaming(
 
   // Download + register subtitles (using the target name, which carries SxxEyy
   // and the zh-Hans/zh-Hant/eng/jpn suffix).
-  for (const item of applied.filter((entry) => entry.kind === "subtitle")) {
+  for (const candidate of subtitleCandidates) {
     try {
-      const link = await client.getDownloadUrl({ fileId: item.fileId, userAgent: UA });
+      const link = await client.getDownloadUrl({ fileId: candidate.fileId, userAgent: UA });
       const response = await fetch(link.url, { headers: link.headers, signal: AbortSignal.timeout(45_000) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = Buffer.from(await response.arrayBuffer());
-      const state = states.find((candidate) => candidate.title.title === item.title);
+      const state = states.find((entry) => entry.title.title === candidate.title);
       if (!state) continue;
       const landed = await landImportedSubtitles({
         accountId,
-        tmdbId: state.title.tmdbId,
-        mediaType: state.title.type,
-        seasonNumber: state.season.seasonNumber,
-        subtitles: [{ name: item.to, data }],
+        tmdbId: candidate.tmdbId,
+        mediaType: candidate.mediaType,
+        seasonNumber: candidate.seasonNumber,
+        subtitles: [{ name: candidate.to, data }],
       });
       subtitlesLanded += landed;
     } catch (error) {
-      errors.push(`subtitle ${item.to}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`subtitle ${candidate.to}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
