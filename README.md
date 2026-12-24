@@ -116,6 +116,7 @@ docker compose up -d --build web postgres pansou
 ## 更多文档
 
 - [1.0.0 部署指南](docs/deploy-1.0.0.md)：Docker Compose、fnOS FPK、环境变量、备份/升级/卸载注意事项
+- [Agent 获取系统开发与交接文档](docs/agent-development.md)：Agent 链路、候选/转存/死链、自动收尾、实时索引、部署与排障
 - [飞牛 fnOS ARM FPK 工程](docs/fnos-fpk.md)
 - [飞牛 OS 使用 STRM + 字幕](docs/strm-feiniu.md)
 - [上游项目](https://github.com/fancydirty/mediary-scout)（完整 Agent/多网盘能力与上游部署文档；部分内容不适用于本分支）
