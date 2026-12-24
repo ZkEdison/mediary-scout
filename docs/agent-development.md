@@ -1,6 +1,7 @@
 # Agent 获取系统开发与交接文档
 
 > 更新：2026-12-24（1.0.0 今日最终版，运行镜像 v35，最终代码提交 `3a307d8` = tag `v1.0.0`；文档提交随后在 `release/1.0.0` 分支）
+> 晚间变更：测试实例 STRM 输出目录已切换到 `/vol1/1000/strm`；旧 `strmgen` 已停用，原文件已备份并清理。
 >
 > 面向继续开发巡影「Agent 获取 / 补缺 / 转存 / 自动收尾」链路的人。
 > 现有 `docs/architecture-deep-dive.md`、`docs/workflow-product-architecture.md` 是较早/上游的整体设计资料；
@@ -225,13 +226,14 @@ Transfer attempt ... referenced an unknown candidate
   - 空结果保护：计划为空且全部被 skipped、上一份 `strmCount > 0` 时拒绝清空旧 STRM。
 - 因此：
   - 如果你手动/旧版本在 STRM 目录里留下了 manifest 之外的文件，**导出器不会自动清掉它们**；需要显式清理。
-  - 测试实例实际挂载的目录是 `/vol1/@appdata/mediary-scout-test/strm`（当前 23 个 `.strm` + manifest，全部与 manifest 一致，没有旧标题残留）。
-  - **不要把它和 `/vol1/1000/strm` 混淆**：后者是运行中的 `strmgen` 容器（项目 `strmgen`）的输出目录，有自己的 `.strmgen-manifest.json`（当前 332 个 `.strm` / 4 个 `.ass`，与 manifest 完全一致；它扫描 `/quark-path/Mediary Scout` 和 `/115/Mediary Scout`）。
+  - **测试实例当前挂载的目录是 `/vol1/1000/strm`**（`wizard_strm_dir` 同时写在 `/vol1/@appcenter/mediary-scout-test/docker/.env` 与 `/vol1/@appconf/mediary-scout-test/fnos-compose.env`）。2026-12-24 23:04 重新导出后：23 个 `.strm` + `.mediary-strm-manifest.json`，全部指向 3010，旧 `strmgen` 的 332 个文件与 `.strmgen-manifest*` 已全部清理。
+  - 原来的 `/vol1/@appdata/mediary-scout-test/strm` 已清空，不再使用（旧内容备份在 `/work/backup-mediary-oldstrm-20261224-2305.tar.gz`）。
+  - **`strmgen` 已停用并移除了容器**（`docker update --restart=no`，再 `stop`/`rm`；项目源文件 `/vol1/@appshare/OpenCode/projects/strmgen` 保留）。旧 `/vol1/1000/strm` 的 332 个 `.strm` + 4 个 `.ass` 已备份到 `/work/backup-strmgen-20261224-2305.tar.gz`（281.5KB）。它之前同时扫描 `/quark-path/Mediary Scout` 与 `/115/Mediary Scout`，其中旧剧来自 quark 源。
   - `/vol1/@appshare/SmartStrm/strm` 为空，属于另一个 app。
 - 如果以后要给巡影自身的 STRM 目录加「孤儿 `.strm` 清理」，建议：
   - 只清 `outputDir` 下由本应用管理的 `Movies/`、`TV/` 内的 `*.strm`，保留 manifest 与未知文件；
   - 或提供显式的「清理旧 STRM」操作并要求确认；
-  - 不要触碰 strmgen 的目录。
+  - 当前 `/vol1/1000/strm` 已是巡影自己的输出目录；清理前必须确认备份。
 
 ## 6. 搜索源、额度与故障排查
 
@@ -324,6 +326,7 @@ FROM notifications ORDER BY payload->>'createdAt' DESC LIMIT 5;
 - 新聊斋 S01 E01–E22 全部入库（22/22 已播）；E23–E40 未播；
 - `episode_copies = 23`（含柯南 1）；`drive_file_index = 30`；STRM = 23；字幕 = 0；
 - v35 运行在 3010，`BUILD_COMMIT=share-import-v35`，镜像 `e12c246cf780...`，health/import/show 均 200；
+- 晚间 23:04 把 STRM 输出切到 `/vol1/1000/strm` 并全量重建：旧 `strmgen` 文件全部清掉，当前仅 23 个巡影 STRM + manifest；`strmgen` 容器已停止并移除（源文件与备份保留）；旧 appdata STRM 目录已清空。
 - workflow 测试：185 文件、2507 passed、17 skipped；
 - 新增：`apps/web/lib/aliyun-agent-transfer.test.ts`（3 tests）和 `multi-drive-storage.test.ts` 的阿里云盘 alias/dead-link 回归。
 
@@ -369,7 +372,7 @@ node node_modules/vitest/vitest.mjs run `
 - 实例：`http://100.110.143.88:3010`，compose 项目 `mediary-scout-test`
 - compose：`/vol1/@appcenter/mediary-scout-test/docker/docker-compose.yaml`
 - 数据：`/vol1/@appdata/mediary-scout-test/data/web` → `/app/data`
-- STRM：`/vol1/@appdata/mediary-scout-test/strm` → `/app/strm`
+- STRM：`/vol1/1000/strm` → `/app/strm`（2026-12-24 晚切换；`wizard_strm_dir` 在 docker `.env` 与 `@appconf` 的 `fnos-compose.env` 中均已改为该路径）
 - 远端工作目录：`/vol1/@appshare/OpenCode/projects/mediary-scout-test-src/rebuild4`（helper 挂 `/work`）
 - 当前镜像：`mediary-scout-fnos-web:latest`（v35，`e12c246cf780`）
 
@@ -389,7 +392,7 @@ docker exec mediary-scout-test-web cat /app/BUILD_COMMIT
 curl http://100.110.143.88:3010/api/health
 ```
 
-只删 `mediary-scout-` 前缀且非 `mediary-scout-test-*` 的 exited/created 临时容器；不要误删运行中的实例、`prowlarr`/`strmgen`/`cloudflared`/代理服务。
+只删 `mediary-scout-` 前缀且非 `mediary-scout-test-*` 的 exited/created 临时容器；不要误删运行中的实例、`prowlarr`/`cloudflared`/代理服务。
 
 ### 8.3 发布（GitHub / FPK）
 
@@ -416,7 +419,7 @@ gh release edit v1.0.0 --title "巡影 1.0.0（今日最终版）" --notes-file 
    - 预检自有阿里云盘可用空间；
    - 大文件/多文件限流退避；
    - 失败时 115 残留清理与尝试记录关联更完整。
-3. **STRM 孤儿清理**：`writeStrmExport` 只删旧 manifest 中的文件，manifest 外的 `.strm` 不会自动删。若要自动清理，请加显式/受限的 orphan sweep（只限本应用输出目录），不要碰 `/vol1/1000/strm`（strmgen）。
+3. **STRM 孤儿清理**：`writeStrmExport` 只删旧 manifest 中的文件，manifest 外的 `.strm` 不会自动删。若要自动清理，请加显式/受限的 orphan sweep（只限本应用输出目录）。当前 `/vol1/1000/strm` 已是巡影目录，旧 strmgen 文件已备份并清理。
 4. **Haisou 额度**：免费 100/天；多次别名/重搜很快用完。可考虑按关键词/天缓存、海搜不可用时跳过重复搜索、控制 `searchResources` 预算；目前 provider 已有 1005 熔断。
 5. **PanSou 间歇 degraded**：本地 PanSou 多轮搜索偶尔部分关键词不健康；可观察 provider 日志/健康记录，不要把它等同于 Haisou 额度问题。
 6. **115 索引 missing 对账**：实时刷新只 upsert；删除/移动条目标 missing 要等 03:30 全量任务；如需立即反映删除，需要给 repository 加按路径标记缺失或单标题清理接口。
@@ -429,8 +432,8 @@ gh release edit v1.0.0 --title "巡影 1.0.0（今日最终版）" --notes-file 
 
 - 不要把以下内容写进日志、文档、提交、聊天或截图：115 Cookie、阿里云盘 refresh token、STRM token、haisou/prowlarr/LLM API key、数据库密码、GitHub token。
 - 调试 SQL 只查 key 名/长度/是否存在；输出凭据时不要原样打印。
-- 不要对 `/vol1/1000/strm`（strmgen）或 `/vol1/@appshare/SmartStrm` 做删除/重建，除非确认用户意图并知道影响。
-- 不要删除运行中的 `mediary-scout-test-*`、`prowlarr`、`strmgen`、`cloudflared`、`v2raya`、`cli-proxy-api`。
+- `/vol1/1000/strm` 现在是巡影的 STRM 输出目录；除非用户明确要求重新生成/清理，不要删除。清理前先备份（旧 strmgen 备份见 §5）。
+- 不要删除运行中的 `mediary-scout-test-*`、`prowlarr`、`cloudflared`、`v2raya`、`cli-proxy-api`。`strmgen` 容器已停用并移除；若需回滚 quark STRM：其源文件在 `/vol1/@appshare/OpenCode/projects/strmgen`，旧文件在 `/work/backup-strmgen-20261224-2305.tar.gz`。
 - 不要在 deploy helper 还运行时删除它；不要在没有确认 `Running=false` / `ExitCode` 时认为部署完成。
 - 运行 `docker compose down` / prune 前确认项目范围；不要动旧项目以外的东西。
 
