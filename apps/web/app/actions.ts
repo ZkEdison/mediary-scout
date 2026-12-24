@@ -1974,6 +1974,15 @@ export async function backfillShareLibraryAction(): Promise<
       } catch (error) {
         result.message += `；STRM 同步失败：${error instanceof Error ? error.message : String(error)}`;
       }
+      try {
+        const { refreshDriveIndexFor115Library } = await import("../lib/drive-index-realtime");
+        const indexed = await refreshDriveIndexFor115Library({ repository: getWorkflowRepository(), accountId });
+        result.message += indexed.ok
+          ? `；115 索引已实时更新（${indexed.indexed} 条）`
+          : `；115 索引刷新失败：${indexed.error ?? "unknown"}`;
+      } catch (error) {
+        result.message += `；115 索引刷新失败：${error instanceof Error ? error.message : String(error)}`;
+      }
     }
     revalidatePath("/");
     revalidatePath("/import");

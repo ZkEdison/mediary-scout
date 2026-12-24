@@ -57,7 +57,7 @@ Share link → analyze → confirm → transfer / 115 rapid-upload
 
 ### 115 file index
 
-- Settings → 资源与服务 shows index status and supports manual “立即同步”; daily indexing is also available.
+- Successful share imports, Agent acquisitions and naming passes update the index incrementally in real time; the daily 03:30 run is the full consistency check (reconciling deleted/moved entries). “立即同步” is still available for a manual full scan.
 - Indexing only reads metadata (directories/files/videos/subtitles); it does not download or modify files.
 
 ## Quick start
@@ -99,7 +99,7 @@ See **[docs/fnos-fpk.md](docs/fnos-fpk.md)** and **[docs/deploy-1.0.0.md](docs/d
 - The built-in **Virtual Emby server is not included** in this branch; playback uses STRM + 302 or your own media server.
 - No desktop app release is published on this branch; use Docker Compose or the fnOS FPK.
 - 1.0.0 validates the **115 library + Aliyun/115 share-import** path. Upstream code for other drives and Agent search/acquisition remains in the repo but is not covered by this release validation.
-- Share imports and successful Agent acquisitions both run LitePan normalization, subtitle scanning and STRM sync automatically; failed/no-coverage runs do not trigger post-processing. This automatic pass does not rebuild the 115 file index (indexing still runs daily at 03:30 or manually).
+- Share imports and successful Agent acquisitions both run LitePan normalization, subtitle scanning and STRM sync automatically, and incrementally refresh the 115 file index in real time; failed/no-coverage runs do not trigger post-processing. The daily 03:30 job remains the full consistency check.
 - Sidecar subtitles exist only where the source provides them; embedded subtitles are not extracted. The 115 share analyzer may show a file count of 0 when the share root is a folder; importing still works.
 - No public Docker/GHCR image is published with the Release yet; build the image locally or obtain it from the publisher.
 

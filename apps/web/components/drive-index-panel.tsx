@@ -88,6 +88,7 @@ function storageBadge(storage: DriveIndexStorageOverview): { label: string; tone
     case "completed":
       return { label: "已完成", tone: "tone-green" };
     default:
+      if (storage.stats.total > 0) return { label: "实时已更新", tone: "tone-green" };
       return storage.dueNow ? { label: "等待调度", tone: "tone-blue" } : { label: "尚未同步", tone: "tone-muted" };
   }
 }
@@ -104,6 +105,7 @@ function overallBadge(overview: DriveIndexOverview): { label: string; tone: stri
   if (overview.totals.eligibleStorages === 0) return { label: "无可同步网盘", tone: "tone-muted" };
   const completed = eligible.filter((s) => s.status === "completed").length;
   if (completed > 0) return { label: "已就绪", tone: "tone-green" };
+  if (eligible.some((s) => s.stats.total > 0)) return { label: "实时索引已更新", tone: "tone-green" };
   return { label: "等待首次同步", tone: "tone-muted" };
 }
 
@@ -167,7 +169,11 @@ function StorageCard({
           ) : null}
         </div>
       ) : (
-        <p className="panel-note">尚未同步过。每日 {formatBeijing(storage.nextScheduledAt).slice(11)}（北京时间）后会自动开始首轮全量扫描。</p>
+        <p className="panel-note">
+          {hasStats
+            ? `实时索引已更新（${formatBeijing(storage.stats.lastSeenAt)}）；每日 ${formatBeijing(storage.nextScheduledAt).slice(11)}（北京时间）自动做全量一致性检查。`
+            : `尚未同步过。每日 ${formatBeijing(storage.nextScheduledAt).slice(11)}（北京时间）后会自动开始首轮全量扫描。`}
+        </p>
       )}
 
       {hasStats ? (

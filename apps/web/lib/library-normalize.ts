@@ -12,6 +12,7 @@ import {
   type TrackedSeasonState,
 } from "@media-track/workflow";
 import { landImportedSubtitles } from "./share-import-library";
+import { refreshDriveIndexFor115Library } from "./drive-index-realtime";
 import { getWorkflowRepository } from "./workflow-runtime";
 
 const UA = "Mozilla/5.0 115disk/36.0.1 115Browser/36.0.1 115wangpan_android/36.0.1";
@@ -324,6 +325,24 @@ export async function normalizeLibraryNaming(
     } catch (error) {
       errors.push(`subtitle ${candidate.to}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  // Real-time 115 index refresh (incremental): new/renamed files and landed
+  // subtitles should be searchable immediately after acquisition/import. The
+  // 03:30 scheduled job remains the full-account consistency scan.
+  try {
+    const indexed = await refreshDriveIndexFor115Library({ repository, accountId });
+    if (!indexed.ok) {
+      console.warn(`[drive-index-realtime] refresh skipped: ${indexed.error ?? "unknown error"}`);
+    } else {
+      console.log(
+        `[drive-index-realtime] refreshed ${indexed.indexed} entries from ${indexed.directories} directories`,
+      );
+    }
+  } catch (error) {
+    console.warn(
+      `[drive-index-realtime] refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   return {
