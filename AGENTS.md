@@ -10,10 +10,10 @@
 
 ## 当前状态（2026-12-24 最终版）
 
-- 分支：`release/1.0.0`；tag：`v1.0.0` 仍指向 `3a307d8`；最新代码：`029c1ff`（后续修复在分支上）
+- 分支：`release/1.0.0`；tag：`v1.0.0` 仍指向 `3a307d8`；最新代码：`2d91d3b`（后续修复在分支上）
 - 测试实例：`http://100.110.143.88:3010`（飞牛 FPK 测试实例 `mediary-scout-test`，保留）
-- 运行镜像：`mediary-scout-fnos-web:latest`（v36，`BUILD_COMMIT=share-import-v36`）
-- 数据：`/vol1/@appdata/mediary-scout-test/data`；STRM：`/vol1/1000/strm`（2026-12-24 晚切换；244 个 `.strm` + manifest：火影 220 + 新聊斋 22 + 柯南 1 + 欢迎来龙餐馆 1）
+- 运行镜像：`mediary-scout-fnos-web:latest`（v37，`BUILD_COMMIT=share-import-v37`）
+- 数据：`/vol1/@appdata/mediary-scout-test/data`；STRM：`/vol1/1000/strm`（254 个 `.strm` + manifest：火影 220（已换 4K 超分高清版）+ 新聊斋 22 + 铁拳教育 10 + 柯南 1 + 欢迎来龙餐馆 1）
 - GitHub Release：`巡影 1.0.0（今日最终版）`，FPK 已重建（SHA-256 `bd7768...8047`）
 - `strmgen` 已停用并移除容器（源文件 `/vol1/@appshare/OpenCode/projects/strmgen` 与旧 STRM 备份 `/work/backup-strmgen-20261224-2305.tar.gz` 保留）；`/vol1/1000/strm` 现在是巡影的 STRM 输出目录；`/vol1/@appshare/SmartStrm` 是另一个 app。
 
@@ -38,6 +38,8 @@ node node_modules/vitest/vitest.mjs run packages/workflow/tests
 - 不动运行中的 `mediary-scout-test-*`、`prowlarr`、`cloudflared`、`v2raya`、`cli-proxy-api`；`/vol1/1000/strm` 是巡影 STRM 输出，清理前先备份。
 - Agent 收尾（命名 + 字幕 + STRM）在 `workflow-runtime.ts` 的 `finalizeAgentAcquiredRuns`，必须在 `pushNotificationsSince` 之前，但**不要挂进通知 hook**。
 - **`finalizeAcquisitionRuns` 找 account 必须用 `isRunOrItsSeasonRecord(notification.workflowRunId, runId)` 匹配父 run 与 `_sN` 季 run，不能精确相等**：`type1_package_init`（全剧包）返回父 run id，但通知在 `<parent>_s1` 下；精确匹配会跳过命名/STRM（火影 220 集曾因此没有 STRM，`029c1ff` 修复，测试 `apps/web/lib/acquisition-postprocess.test.ts`）。
+- **115 大分享的 `materializedFileIds` 可能不完整**（火影 `4K超分` 2.08TB/2485 文件只记了 293 个博人传文件）：`sandbox.ts moveToSeason` 会把本轮从 staging 实际移入、但 transfer 记录漏掉的文件归属到 `lastLandedCandidateId`，使 `reportReplacement` 能核验；`2d91d3b` 修复，测试 `v2-sandbox-replace.test.ts` 87 passed。**更换大包后必须核对 115 季目录是否仍有旧 `.mp4` 残留、`episode_copies`/`drive_file_index`/STRM 是否已指向新文件**。
+- 火影换源曾因上述 bug 被误报“没找到可换的版本”，已人工修复数据并修正留言/通知；错误避坑记忆 `avoid-tv-4k-upscale-pack` 已删除。不要因此避开 `火影忍者TV全4k超分`（已验证可用，220 集约 541.6GB，平均 2.5GB/集）。
 - 新增跨品牌/旁路转存时，`TransferAttempt.candidateId` 必须用真实候选 ID（不是 `s7-1` 这类 Agent 短别名）。
 - STRM 导出只删除上一份 manifest 中的旧文件，不自动删除 manifest 之外的 `.strm`；清理目录前先确认归属与 manifest。
 

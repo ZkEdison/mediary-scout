@@ -1,8 +1,9 @@
 # Agent 获取系统开发与交接文档
 
-> 更新：2026-12-24（运行镜像 **v36**；`v1.0.0` tag 仍为 `3a307d8`，后续修复/文档提交在 `release/1.0.0` 分支；当前最新代码 `029c1ff`）
+> 更新：2026-12-25 00:20（运行镜像 **v37**；`v1.0.0` tag 仍为 `3a307d8`，后续修复/文档提交在 `release/1.0.0` 分支；当前最新代码 `2d91d3b`）
 > 晚间变更：测试实例 STRM 输出目录已切换到 `/vol1/1000/strm`；旧 `strmgen` 已停用，原文件已备份并清理。
 > 23:38 修复：`type1_package_init`（全剧包）父 run 与 `_sN` 季通知的 runId 不匹配，导致 postprocess 跳过、火影 220 集没有 STRM；已修复并用人工整理补生成（当前 244 个 STRM）。
+> 00:15 换源事故与修复：用户触发“换全部资源”→ 选中 115 `火影忍者TV全4k超分`（2.08TB 三部合集）→ 220 集 4K 超分 MKV 已实际移入季目录；但 115 大分享的 `materializedFileIds` 只记录了 293 个《博人传》文件，漏掉已移动的 220 个火影文件，`reportReplacement` 核验失败，Agent 全部上报 `not_found`、旧 168GB 文件还在、DB/STRM 仍旧。已手工完成修复（见 §7），并修代码 `2d91d3b`（`moveToSeason` 对实际从 staging 移入的缺失记录文件归属到最近成功候选），部署 v37。
 >
 > 面向继续开发巡影「Agent 获取 / 补缺 / 转存 / 自动收尾」链路的人。
 > 现有 `docs/architecture-deep-dive.md`、`docs/workflow-product-architecture.md` 是较早/上游的整体设计资料；
@@ -327,13 +328,16 @@ FROM notifications ORDER BY payload->>'createdAt' DESC LIMIT 5;
 | `d3867da` | 测试实例 STRM 输出切到 `/vol1/1000/strm`，清理旧 strmgen 产物并重新导出（文档） |
 | `cfa6af7` | `AGENTS.md` 纳入版本控制；`d2c2a06` 标注上游历史旧 token 无需处理 |
 | `029c1ff` | 修复 `type1_package_init` 父 run → `_sN` 季通知匹配，恢复全剧包自动命名 + STRM 导出 |
+| `fca3b9f` | 记录 type1 修复与火影质量分析 |
+| `2d91d3b` | 修复 115 大分享 `materializedFileIds` 不完整时换源核验误判：`moveToSeason` 把本轮从 staging 实际移入但记录缺失的文件归属到最近成功候选；回归测试 `v2-sandbox-replace.test.ts`（87 passed） |
 
 验证数据（最终状态）：
 
-- 新聊斋 S01 E01–E22 全部入库；`火影忍者 (2002)` S01–S04 共 52+52+54+62 = 220 集全部入库；另有柯南、欢迎来龙餐馆 2 部电影；
-- `media_titles = 4`；`tracked_seasons = 7`；`episode_copies = 244`；`drive_file_index = 257`（244 video + 13 dir）；STRM = 244；字幕 = 0；
-- v36 运行在 3010，`BUILD_COMMIT=share-import-v36`，health/import/show 均 200；
-- 晚间 23:04 把 STRM 输出切到 `/vol1/1000/strm` 并全量重建；23:38 人工 LitePan 整理 221 项（220 火影视频 + 欢迎来龙餐馆 1 个视频）后重导：当前 245 个文件 = 244 个 `.strm` + manifest；`strmgen` 容器已停止并移除（源文件与备份保留）；旧 appdata STRM 目录已清空。
+- 新聊斋 S01 E01–E22；铁拳教育 S01 E01–E10（15:42 type2 入库）；`火影忍者 (2002)` S01–S04 共 52+52+54+62 = 220 集（已换高清）；另有柯南、欢迎来龙餐馆 2 部电影；
+- `media_titles = 5`；`tracked_seasons = 8`；`episode_copies = 254`；`drive_file_index = 269`（254 video + 15 dir）；STRM = 254；字幕 = 0；
+- v37 运行在 3010，`BUILD_COMMIT=share-import-v37`，health/import/show 均 200；
+- 晚间 23:04 把 STRM 输出切到 `/vol1/1000/strm`；23:38 补齐火影（旧 168GB 版）STRM；`strmgen` 已停止并移除（源文件与备份保留）；旧 appdata STRM 目录已清空。
+- 00:15 完成火影换源修复：115 季目录现在只有 220 个 `火影忍者 (2002) {tmdb-46260} S0xEyy.mkv`（无 mp4 残留，S01–S04=52/52/54/62；原 4K 包用绝对集号 S02E53..S04E220，已正确映射为季内 E01..E62）；`episode_copies` 220 行全部指向新文件（共 541.6GB，平均约 2.5GB/集，单集 1.6–2.58GB，全部 <80GB）；`drive_file_index` 已删 220 条旧 mp4 陈旧行；manifest 254 项（Anime 220 / TV 32 / Movies 2）；用户留言回复与 `replacement_done` 已修正为 220 集 replaced；错误的 `avoid-tv-4k-upscale-pack` 记忆已删除。旧 168GB 文件已移入 115 回收站（可恢复）；备份在 `/work/naruto-repair-backup-*`、`/work/naruto-new-files.json`。
 - workflow 测试：185 文件、2507 passed、17 skipped；
 - 新增：`apps/web/lib/aliyun-agent-transfer.test.ts`（3 tests）和 `multi-drive-storage.test.ts` 的阿里云盘 alias/dead-link 回归。
 
@@ -342,7 +346,7 @@ FROM notifications ORDER BY payload->>'createdAt' DESC LIMIT 5;
 - 12 个真实匹配的阿里云盘合集候选全部是死链（`share_link is cancelled` / `forbidden`），E01–E05 最终是通过 115 单集补齐的；所以阿里云盘**成功转存**还没有真实成功样本，但失败/死链/持久化链路跑过了。
 - 海搜充值后恢复；本轮部分关键词 `pansou degraded`（海搜健康），不影响最终补齐。
 - `[dead-link] filtered 3` 那次实际运行是 v34（识别 115 死链）；v35 的阿里云盘死链过滤目前只有单元测试 + 11 条回填数据，待下次有缺失集时再真实过滤。**部署 v35 时曾因提前杀掉 deploy helper 导致新容器停在 Created、旧 v34 继续跑；已重新 compose 成功并确认 v35。**
-- **火影 220 集质量备注**：当前来自 115 Haisou 候选 `火影忍者 (2002)`（168.1 GiB，220 集，平均约 783 MiB/集，约 4.4 Mbps；文件名 `WEB-DL.4k.H265`，S01 部分 `AAC-HDCTV`）。它虽标 4K，但属于低码率/近似超分 4K；Agent 先试了阿里云盘 17GB `火影忍者1-220国日双语`（28 个文件全部丢弃），再试的 115 候选 18 链接过期，最后选中该 168GB 包，覆盖 220 集后即停止，没有再比较更大码率包（如 `火影忍者TV全4k超分` 115 2080GB、`火影忍者大全集` 115 782GB、`火影忍者 4k【完整】` aliyun 467GB、`火影忍者 4K修复典藏版720集` aliyun 549GB 等；多含 720 集/疾风传）。要换高清需另行确认（会删旧库并重新转存大包）。
+- **火影 220 集质量现状**：旧低码率版为 115 `火影忍者 (2002)` 168.1GiB（平均 783MiB/集，`WEB-DL.4k.H265`，已删除到 115 回收站）。当前为 115 `火影忍者TV全4k超分`（约 2.08TiB / 2485 文件的三部合集，包含火影2002 + 疾风传 + 博人传）；只取 `火影忍者 (2002)` 的 220 集，约 541.6GB、平均 2.5GB/集（S04 最低 1.6GB），原 4K 超分 WEB-DL H265 mkv。换源过程事故见顶部和 §7；抓包/日志显示 Agent 曾先试阿里云盘 `1-220国日双语`（17GB，28 文件全丢）、`4k【完整】`（死链）、`4K修复典藏版720集`（只落 1 文件全丢）；“火影忍者TV全4k超分”被正确选中（新选择偏好 363 字注入），无需再因旧事故错误避开它。
 
 ## 8. 构建、测试与部署
 
@@ -382,11 +386,11 @@ node node_modules/vitest/vitest.mjs run `
 - 数据：`/vol1/@appdata/mediary-scout-test/data/web` → `/app/data`
 - STRM：`/vol1/1000/strm` → `/app/strm`（2026-12-24 晚切换；`wizard_strm_dir` 在 docker `.env` 与 `@appconf` 的 `fnos-compose.env` 中均已改为该路径）
 - 远端工作目录：`/vol1/@appshare/OpenCode/projects/mediary-scout-test-src/rebuild4`（helper 挂 `/work`）
-- 当前镜像：`mediary-scout-fnos-web:latest`（v36，`BUILD_COMMIT=share-import-v36`；旧 `prev-share-v36` 为 v35）
+- 当前镜像：`mediary-scout-fnos-web:latest`（v37，`BUILD_COMMIT=share-import-v37`；旧 `prev-share-v37` 为 v36）
 
 部署大致步骤（历史脚本在 `/work/deploy-share-import-v35.sh` 等）：
 
-1. 处理 `standalone` 包：把 `apps/web/.next/standalone` + `.next/static` + `public` + `scripts/reset-password.mjs` 复制成 tar.gz；写 `BUILD_COMMIT`（例如 `share-import-v36`）；剔除 sharp/sqlite 等平台相关包；
+1. 处理 `standalone` 包：把 `apps/web/.next/standalone` + `.next/static` + `public` + `scripts/reset-password.mjs` 复制成 tar.gz；写 `BUILD_COMMIT`（例如 `share-import-v37`）；剔除 sharp/sqlite 等平台相关包；
 2. 上传到 rebuild4，在 helper（`docker.1ms.run/library/docker:cli`，挂 docker.sock + rebuild4 + 只读 appcenter）里：
    - `docker tag` 旧 `latest` → `prev-share-vNN`；
    - 用临时容器替换 `/app`，`docker commit --change 'CMD ["node","apps/web/server.js"]'` 成新 `latest`；
@@ -457,6 +461,7 @@ gh release edit v1.0.0 --title "巡影 1.0.0（今日最终版）" --notes-file 
 | Agent 提示/规则 | `task-agents.ts`、`skill.ts`、`agent-loop.ts` 工具描述、`interrogation.ts` |
 | 候选/attempt 持久化失败 | `repository.ts validateWorkflowRunSnapshot`；检查 attempt.candidateId 是否真实 ID |
 | 自动收尾不触发 | `workflow-runtime.ts finalizeAgentAcquiredRuns` 的调用点、run 状态、通知创建时间与 `since`；type1 全剧包重点看 `acquisition-postprocess.ts` 是否用 `isRunOrItsSeasonRecord` 匹配父 run 与 `_sN` 通知（`_s1` 是通知的实际 workflowRunId） |
+| 换源报“没找到/旧文件还在”（大包） | 看 `transfer_attempts.payload.materializedFileIds` 数量是否远小于实际 staging 文件树（如 2485 文件只记 293）；`sandbox.ts` 的 `lastLandedCandidateId` + `moveToSeason` 归属修复（`2d91d3b`）；115 旧文件清理依赖 Agent 先 `rejectCurrentSource` 记录旧文件，再由 `reportReplacement` 触发 `cleanupReplacedOldFiles` |
 | 命名/字幕不对 | `library-normalize.ts`、`share-import-library.ts`（字幕幂等）、`share-import.ts` |
 | STRM 不更新/不删旧 | `apps/web/lib/strm-export.ts` → `packages/workflow/src/strm-export.ts writeStrmExport`（manifest 规则） |
 | 115 索引不更新 | `library-normalize.ts` 尾部 → `drive-index-realtime.ts`；03:30 全量 `drive-index-sync.ts` |
