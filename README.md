@@ -3,108 +3,131 @@
 </p>
 
 <p align="center">
-  <b>巡影 · Mediary Scout</b><br>
-  <b>给你自己网盘用的 agent 驱动媒体库。</b>
+  <b>巡影 · Mediary Scout 1.0.0</b><br>
+  <b>把网盘分享链接整理成飞牛影视 / 播放器可直接使用的媒体库。</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/fancydirty/mediary-scout/actions/workflows/ci.yml"><img src="https://github.com/fancydirty/mediary-scout/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/fancydirty/mediary-scout/releases/latest"><img src="https://img.shields.io/github/v/release/fancydirty/mediary-scout?display_name=tag" alt="最新版本"></a>
+  <a href="https://github.com/ZkEdison/mediary-scout/releases/tag/v1.0.0"><img src="https://img.shields.io/github/v/release/ZkEdison/mediary-scout?display_name=tag" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-0BSD-blue" alt="license"></a>
+  <a href="docs/deploy-1.0.0.md"><img src="https://img.shields.io/badge/deploy-Docker%20%2F%20fnOS-2ea44f" alt="部署指南"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/fancydirty/mediary-scout/releases/latest">📥 下载</a> ·
-  <a href="https://mediaryscout.app">🌐 官网</a> ·
-  <a href="https://demo.mediaryscout.app">🔭 在线 Demo</a> ·
+  <a href="https://github.com/ZkEdison/mediary-scout/releases/tag/v1.0.0">📥 下载 Release</a> ·
+  <a href="docs/deploy-1.0.0.md">📘 1.0.0 部署指南</a> ·
   <a href="README.en.md">English</a>
 </p>
 
-你说要哪部电影、剧或番，agent 自己去搜资源，挑最合适的转存进你自己的网盘（115 为主力，兼容夸克 / UC / 光鸭 / 123 / 天翼），转完读回来确认真的到了，之后缺哪集还会接着补。支持导出 [STRM + 外挂字幕](docs/strm-feiniu.md)，飞牛 OS（fnOS）等 NAS 的媒体库可以直接扫描播放。
+> **分支说明**：这是基于上游 [`fancydirty/mediary-scout`](https://github.com/fancydirty/mediary-scout) 的 **1.0.0 定制分支**，不是上游官方发布。当前默认分支为 `release/1.0.0`。
 
-点击前往下载：[GitHub Releases](https://github.com/fancydirty/mediary-scout/releases/latest)（macOS / Windows 桌面版）
+## 1.0.0 做了什么
 
-点击前往赏饭：[要饭嘛，不寒碜](docs/support/README.md)
+1.0.0 围绕一条完整链路做了定制和验证：
 
-交流：本项目积极参与并认可 [LINUX DO 社区](https://linux.do)，许多用户在那里自部署、交流网盘经验，部署问题也能很快得到回应。 [![认可 LINUX DO](https://img.shields.io/badge/LINUX%20DO-认可-2ecc71?style=flat&labelColor=1f1f1f)](https://linux.do)
+```text
+网盘分享链接 → 分析 → 确认 → 转存 / 秒传到 115
+→ 媒体库登记 → LitePan 风格命名 → 字幕整理 → STRM + 302 播放
+```
 
-![巡影：搜片 → 点获取 → agent 自动搜索、转存、验证落进你的网盘](docs/images/demo.gif)
+### 分享链接入库
 
-## 安装
+- **阿里云盘分享**：整版本转存到自有阿里云盘，读取文件 SHA1 / preid，调用 115 秒传，成功后再清理阿里云盘中转副本。
+- **115 分享**：支持 `115.com/s/...`、`115cdn.com/s/...`，可直接转存到自己的 115 媒体库目录。
+- 支持提取码（URL 内或单独输入）、版本确认、过期分享提示、超时保护、失败重试、已存在文件跳过与合并补集。
+- 入库进度和结果会持久化；刷新页面后仍能看到最近一次任务。
+- 点击「从 115 补登记旧作品」可以扫描 115 中尚未进入媒体库的目录并同步 STRM。
 
-### 桌面版（最省事）
+### 115 媒体库、命名与字幕
 
-| 平台 | 下载 | 说明 |
-|---|---|---|
-| macOS（Apple 芯片） | [.dmg](https://github.com/fancydirty/mediary-scout/releases/latest) | 已签名公证，直接打开 |
-| Windows（x64） | [.exe](https://github.com/fancydirty/mediary-scout/releases/latest) | 未签名，SmartScreen 弹窗时点「仍要运行」 |
+- 媒体库按 TMDB 匹配剧集/电影，记录季、集、文件副本和字幕。
+- **LitePan 风格命名**：
+  - 目录：`片名 (年份) {tmdb-id}`
+  - 剧集：`片名 (年份) {tmdb-id} S01E01 [1080p H264 DDP5.1 6ch].mkv`
+  - 电影：`中文名 - 英文名 (年份) {tmdb-id} [1080p H264].mkv`
+  - 字幕：`<视频同名>.zh-Hans.srt` / `.zh-Hant.srt` / `.eng.srt` / `.jpn.srt`
+- 命名整理改为**预览 → 确认执行**：先生成待整理清单，确认后才改 115 文件和目录。
+- 同一集存在多份重复文件时，只保留主文件参与整理，避免多个文件改成同一个名字；重复字幕同样去重。
+- 字幕处理覆盖分享入库和 115 媒体库中的外挂字幕，登记到本地字幕库并复制到 STRM 同目录；内嵌字幕尚未提取。
 
-安装后打开 → 在设置里连网盘、填 AI 模型 → 搜片点「获取」。有新版本时应用会提示你下载。
+### STRM 与播放
 
-### Docker（NAS / 软路由 / 服务器）
+- STRM 使用与 115 相同的 LitePan 命名并同步到媒体库目录。
+- 导出前带有空结果保护：当媒体库有条目被跳过、导出结果为空时，不会清空之前有效的 STRM。
+- 分享入库完成会自动整理、同步 STRM；取消追踪会重新导出并移除对应 STRM。
+- 播放链接由巡影返回 **302 到 115 CDN 直链**，视频流量不经过巡影服务器；飞牛影视 / Emby / Jellyfin 等是否转码由媒体服务器决定。
 
-> **部署 1.0.0 分支**：先看 [1.0.0 部署指南](docs/deploy-1.0.0.md)，包含 Docker Compose 从源码构建、飞牛 fnOS ARM FPK 安装、环境变量、备份/升级和卸载注意事项。
+### 115 文件索引
+
+- 设置 → 资源与服务里可以查看 115 文件索引状态，并手动「立即同步」；同时支持每日自动扫描。
+- 索引只读取目录/文件/视频/字幕元数据，不下载、不改动 115 文件。
+
+## 快速开始
+
+### 方式一：Docker Compose（推荐）
+
+完整步骤、环境变量、备份和升级见 **[docs/deploy-1.0.0.md](docs/deploy-1.0.0.md)**。
 
 ```bash
-git clone -b release/1.0.0 https://github.com/ZkEdison/mediary-scout.git && cd mediary-scout
+git clone -b release/1.0.0 https://github.com/ZkEdison/mediary-scout.git
+cd mediary-scout
 cp .env.example .env
 # 编辑 .env：至少确认 WEB_PORT、MEDIA_TRACK_STRM_HOST_DIR、MEDIA_TRACK_PUBLIC_BASE_URL
 docker compose up -d --build web postgres pansou
 ```
 
-打开 `http://<主机IP>:3000`，在设置里配置。以后在 **设置 → 更新** 里一键升级，也可以设成每天自动更新。国内构建加速、Tailscale / Cloudflare Tunnel 远程访问、多用户、备份，以及让 AI agent 替你部署的提示词，都在 **[部署指南](docs/deploy.md)**。
+打开 `http://<NAS-IP>:3000`，首次使用是全新数据库，请在设置页配置自己的 115、阿里云盘（如需）和 AI 模型。
 
-| | 桌面版 | Docker |
-|---|---|---|
-| 适合 | 自己用，Mac / Windows | NAS、服务器，常开 |
-| 定时巡检补缺 | 应用开着时才跑 | 24 小时 |
-| 多用户 | 不支持 | 支持 |
-| 手机、出门访问 | 仅本机 | Tailscale / Cloudflare Tunnel |
+### 方式二：飞牛 fnOS ARM FPK
 
-两种形态下，自带 OpenAI 兼容的 AI 模型接口都是可选升级（key 只存在你自己的实例里）。未配置 AI 模型时，默认使用 Kilo Code 的公共免费模型池（无需注册；获取任务的对话上下文——搜索查询、任务与留言内容、候选结果、文件名等——会发送给 Kilo 及其上游模型提供商）。影视信息开箱即用。资源搜索用 PanSou：Docker 版自带一个，桌面版默认用公共实例，可以在设置里换成你自己的；可选再接 Prowlarr 找磁力。
+- Release 资产：`mediary-scout-test-1.0.0-arm.fpk`、`SHA256SUMS-1.0.0.txt`
+- 这是一个**未签名的 ARM64 开发测试包**，默认应用名 `mediary-scout-test`、端口 `3010`，不会动现有 3000 端口项目。
+- **FPK 不包含 Docker 镜像**。安装前目标 NAS 需要先有按本分支构建的 ARM64 镜像 `mediary-scout-fnos-web:latest`，或在安装向导中填写可访问的 Web 镜像地址。
+- 卸载/重装前务必备份数据库和 STRM：实机中应用中心卸载可能清理 `/vol1/@appdata/mediary-scout-test`。
 
-## 支持的网盘
+详细安装、卸载注意事项和镜像准备见 **[docs/fnos-fpk.md](docs/fnos-fpk.md)** 与 **[docs/deploy-1.0.0.md](docs/deploy-1.0.0.md)**。
 
-连接多个网盘时，agent 会自动联合各盘资源池并按实时剩余容量与画质分配落盘，也可以跨盘凑齐同一季（[多网盘联合获取详解](https://mediaryscout.app/features/multi-drive-agent/)）：
+## 使用流程
 
-- **夸克**：分享链转存，扫码登录，PanSou 上资源最多。
-- **UC网盘**：分享链转存，扫码登录，免费容量大。
-- **115**：分享链 + 磁力，扫码登录。
-- **123网盘**：分享链 + 磁力，免费账号也能转存，扫码登录。[连接教程](docs/deploy.md#123网盘连接)
-- **光鸭云盘**：分享链 + 磁力，粘 token 登录。[连接教程](docs/deploy.md#光鸭云盘guangyapan连接)
-- **天翼云盘**：分享链转存，扫码登录，电影资源偏少。[连接教程](docs/deploy.md#天翼云盘连接)
+1. **设置** → 连接 115（以及需要时连接阿里云盘、配置 AI 模型）。
+2. **分享入库** → 粘贴阿里云盘或 115 分享链接 → 分析 → 确认标题/年份/类型/季号 → 开始转存入库。
+3. 入库完成后自动登记媒体库、整理 115 命名、扫描字幕后重新生成 STRM。
+4. **编辑/确认**：需要手动整理时，点「预览 LitePan 整理」，确认计划后再执行；115 中的旧作品可以用「从 115 补登记旧作品」补充。
+5. 在「设置 → 资源与服务」确认 STRM 输出目录和 `MEDIA_TRACK_PUBLIC_BASE_URL`。
+6. 把宿主机 STRM 目录交给飞牛影视 / Emby / Jellyfin 扫描；播放器访问 `.strm` 里的地址即可。
 
-各盘资源量对比、为什么只支持这六家：[追剧用哪个网盘好](https://mediaryscout.app/guides/which-cloud-drive/) · [网盘评估](docs/drive-brand-evaluations.md)。
+## 当前边界
+
+- **未包含内置虚拟 Emby 服务**；播放统一走 STRM + 302 或现有媒体服务器。
+- 本分支 **未发布桌面版安装包**；请使用 Docker Compose 或飞牛 FPK。
+- 1.0.0 重点验证了 **115 媒体库 + 阿里云盘/115 分享入库**；上游其他网盘和 Agent 搜索/获取代码仍在仓库中，但不在本次发布验证范围内。
+- 分享入库后会自动做命名整理和 STRM 同步；Agent 获取完成后目前没有自动整理钩子，需要手动执行「预览 LitePan 整理」。
+- 52 个字幕只是当前测试库实际存在的字幕；不是所有剧集都有字幕，内嵌字幕尚未处理。
+- 115 分享分析在根目录为文件夹时，文件数量可能显示为 0，不影响确认入库。
+- 公共 Docker 镜像/公共 GHCR 镜像尚未随 Release 发布；FPK 的镜像需自行构建或由发布者另行提供。
+
+## 安全与数据
+
+- 每个部署都是**独立的新数据库**，不包含任何人的测试数据、115 Cookie、阿里云盘 token、模型 Key 或媒体库记录。
+- 请不要把 `.env`、Cookie、token、数据库备份提交到 Git 或发给别人。
+- 数据库备份可能包含凭据，请保管好并定期清理。
+- 媒体库、STRM 与字幕都来自你自己的网盘；巡影只做文件操作和 302 跳转。
 
 ## 更多文档
 
-- [1.0.0 部署指南](docs/deploy-1.0.0.md)：Docker Compose 源码部署、飞牛 fnOS ARM FPK 安装、环境变量、备份与升级
-- [官网指南中心](https://mediaryscout.app/guides/)：[NAS / Docker 部署教程](https://mediaryscout.app/guides/docker-nas-deploy/) · [网盘与搜索源配置](https://mediaryscout.app/guides/cloud-drive-setup/) · [与 MoviePilot / Sonarr 对比](https://mediaryscout.app/compare/mediary-scout-vs-moviepilot-sonarr/)
-- [飞牛 OS 使用 STRM + 字幕](docs/strm-feiniu.md)：把已获取的 115 影视导出为 `.strm` 与外挂字幕，交给飞牛影视扫描
-- [部署指南](docs/deploy.md)
-- [Agent API](https://mediaryscout.app/features/agent-api/)（[仓库文档](docs/agent-api.md)）：让 Claude Code、Codex、OpenClaw 等 agent 直接操作巡影
-- [AI 选源与外挂字幕](https://mediaryscout.app/features/smart-search-and-subtitles/) · [搜索与网页查证](docs/web-research.md)：描述也能找片；官方不分季的作品怎么对集号
-- [架构速览](docs/architecture.md)
+- [1.0.0 部署指南](docs/deploy-1.0.0.md)：Docker Compose、fnOS FPK、环境变量、备份/升级/卸载注意事项
+- [飞牛 fnOS ARM FPK 工程](docs/fnos-fpk.md)
+- [飞牛 OS 使用 STRM + 字幕](docs/strm-feiniu.md)
+- [上游项目](https://github.com/fancydirty/mediary-scout)（完整 Agent/多网盘能力与上游部署文档；部分内容不适用于本分支）
 
 ## 免责声明
 
-巡影是开源、自部署的软件，不提供、也永远不会提供托管服务：你自己跑实例，自带网盘和 AI 模型的凭证。它做的就是你本可以在自己网盘里手动完成的那些文件操作。详见[项目定位](docs/distribution-and-legal-positioning.md)。与 115、夸克、UC、光鸭、123、天翼、TMDB 及任何索引器均无隶属关系。
+巡影是开源、自部署的软件，不提供托管服务。请只把它用于你自己的网盘和你有权访问的媒体资源；它执行的文件操作都可以在网盘客户端中手动完成。与 115、阿里云盘、夸克、TMDB 及任何索引器均无隶属关系。
 
-## 致谢
+## 致谢与许可
 
-- [PanSou](https://github.com/fish2018/pansou-web)：资源搜索后端
-- [Prowlarr](https://github.com/Prowlarr/Prowlarr)：索引器管理（可选）
-- [p115client](https://github.com/ChenyangGao/p115client)：115 API 参考
-- [p123client](https://github.com/ChenyangGao/p123client)：123网盘 API 参考
-- [AList](https://github.com/AlistGo/alist)：光鸭云盘 API 参考（`drivers/guangyapan`）
-- [cloud189-auto-save](https://github.com/1307super/cloud189-auto-save) / [cloudpan189-api](https://github.com/tickstep/cloudpan189-api)：天翼云盘 API 参考
-- [TMDB](https://www.themoviedb.org/)：影视元数据（本产品未获 TMDB 认证或背书）
-
-## Star History
-<a href="https://www.star-history.com/?repos=fancydirty%2Fmediary-scout&type=date&legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=fancydirty/mediary-scout&type=date&theme=dark&legend=top-left&sealed_token=SyhZxdVgoG8rffU_0ypYi7eroHlPNo9kj1V0_4F2L1vJ_C_Yw_DBBmDqGADi7kl916TTZJ8nmCCIK6osu_tfo__vf8AfSlwqk176hnpqc_oIg_PcmKuulA" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=fancydirty/mediary-scout&type=date&legend=top-left&sealed_token=SyhZxdVgoG8rffU_0ypYi7eroHlPNo9kj1V0_4F2L1vJ_C_Yw_DBBmDqGADi7kl916TTZJ8nmCCIK6osu_tfo__vf8AfSlwqk176hnpqc_oIg_PcmKuulA" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=fancydirty/mediary-scout&type=date&legend=top-left&sealed_token=SyhZxdVgoG8rffU_0ypYi7eroHlPNo9kj1V0_4F2L1vJ_C_Yw_DBBmDqGADi7kl916TTZJ8nmCCIK6osu_tfo__vf8AfSlwqk176hnpqc_oIg_PcmKuulA" />
-  </picture>
-</a>
+- 上游项目：[fancydirty/mediary-scout](https://github.com/fancydirty/mediary-scout)
+- 资源搜索后端：[PanSou](https://github.com/fish2018/pansou-web)
+- 115 API 参考：[p115client](https://github.com/ChenyangGao/p115client)
+- 影视元数据：[TMDB](https://www.themoviedb.org/)（本产品未获 TMDB 认证或背书）
+- 许可证：[0BSD](LICENSE)

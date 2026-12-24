@@ -3,107 +3,128 @@
 </p>
 
 <p align="center">
-  <b>An agent-driven media library for your own cloud drives.</b>
+  <b>Mediary Scout 1.0.0</b><br>
+  <b>Turn cloud-drive share links into a media library ready for fnOS Media / players.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/fancydirty/mediary-scout/actions/workflows/ci.yml"><img src="https://github.com/fancydirty/mediary-scout/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/fancydirty/mediary-scout/releases/latest"><img src="https://img.shields.io/github/v/release/fancydirty/mediary-scout?display_name=tag" alt="Latest release"></a>
+  <a href="https://github.com/ZkEdison/mediary-scout/releases/tag/v1.0.0"><img src="https://img.shields.io/github/v/release/ZkEdison/mediary-scout?display_name=tag" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-0BSD-blue" alt="license"></a>
+  <a href="docs/deploy-1.0.0.md"><img src="https://img.shields.io/badge/deploy-Docker%20%2F%20fnOS-2ea44f" alt="Deployment guide"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/fancydirty/mediary-scout/releases/latest">📥 Download</a> ·
-  <a href="https://mediaryscout.app/en/">🌐 Website</a> ·
-  <a href="https://demo.mediaryscout.app">🔭 Live demo</a> ·
+  <a href="https://github.com/ZkEdison/mediary-scout/releases/tag/v1.0.0">📥 Download</a> ·
+  <a href="docs/deploy-1.0.0.md">📘 Deploy 1.0.0</a> ·
   <a href="README.md">中文</a>
 </p>
 
-Ask for a movie, show or anime; an agent searches for it, transfers the best match into your own drive (Quark / UC / 115 / GuangYaPan / 123 / Tianyi), reads the drive back to confirm it landed, and keeps filling in episodes that are still missing. Includes a built-in [zero-scan Virtual Emby server](docs/virtual-emby.md) so players like Infuse, VidHub, Yamby, and AfuseKt connect straight to all six drives.
+> **Branch note:** this is a **1.0.0 fork/custom branch** based on upstream [`fancydirty/mediary-scout`](https://github.com/fancydirty/mediary-scout), not an official upstream release. The default branch here is `release/1.0.0`.
 
-Download: [GitHub Releases](https://github.com/fancydirty/mediary-scout/releases/latest) (macOS / Windows desktop app)
+## What 1.0.0 focuses on
 
-Support the author: [buy me a coffee](docs/support/README.md)
+```text
+Share link → analyze → confirm → transfer / 115 rapid-upload
+→ media-library registration → LitePan-style naming → subtitle handling → STRM + 302 playback
+```
 
-Community: this project takes part in and endorses the [LINUX DO community](https://linux.do), where many users self-host, share drive tips, and get deployment questions answered fast. [![认可 LINUX DO](https://img.shields.io/badge/LINUX%20DO-认可-2ecc71?style=flat&labelColor=1f1f1f)](https://linux.do)
+### Share-link import
 
-![Mediary Scout: search a title, hit 获取, and the agent searches, transfers, and verifies it into your drive](docs/images/demo.gif)
+- **Aliyun Drive shares**: save the selected version into your own Aliyun Drive, read SHA1/preid, use 115 rapid-upload, then remove the temporary Aliyun copy after success.
+- **115 shares**: supports `115.com/s/...` and `115cdn.com/s/...`, transfers directly into your 115 media-library folders.
+- Extraction codes (in the URL or entered separately), version selection, expiry errors, retries, timeouts, skipping existing files and filling missing episodes.
+- Job progress/results persist across page reloads.
+- “Backfill from 115” scans 115 folders that are not yet in the media library and syncs STRM.
 
-## Install
+### 115 library, naming and subtitles
 
-### Desktop app (easiest)
+- TMDB-based movie/TV/anime tracking with seasons, episodes, file copies and subtitles.
+- **LitePan-style naming**:
+  - folder: `Title (Year) {tmdb-id}`
+  - episode: `Title (Year) {tmdb-id} S01E01 [1080p H264 DDP5.1 6ch].mkv`
+  - movie: `Chinese - Original (Year) {tmdb-id} [1080p H264].mkv`
+  - subtitle: `<video base>.zh-Hans.srt` / `.zh-Hant.srt` / `.eng.srt` / `.jpn.srt`
+- Naming changes use **preview → confirm → apply**. The plan lists old → new names and skips unmatched items.
+- When one episode has multiple video copies, only the primary file is renamed; duplicate subtitles are skipped safely.
+- Sidecar subtitles from Aliyun imports and from 115 folders are registered locally and copied next to STRM files. Embedded subtitles are not extracted yet.
 
-| Platform | Download | Notes |
-|---|---|---|
-| macOS (Apple Silicon) | [.dmg](https://github.com/fancydirty/mediary-scout/releases/latest) | Signed and notarized |
-| Windows (x64) | [.exe](https://github.com/fancydirty/mediary-scout/releases/latest) | Unsigned: when SmartScreen prompts, click "Run anyway" |
+### STRM and playback
 
-Install, open it, connect a drive and add an AI model in Settings, then search a title and hit 获取. The app tells you when a new version is out.
+- STRM paths mirror the LitePan naming and stay in sync with the library.
+- Empty-result guard: if the plan is empty because all library items were skipped, existing valid STRM files are preserved.
+- Share import automatically runs normalization, subtitle handling and STRM sync; untracking triggers a fresh export that removes stale STRM files.
+- Playback URLs return **HTTP 302 to the 115 CDN direct link**; video traffic does not pass through the Mediary Scout server. Whether a player/media server transcode depends on that player.
 
-### Docker (NAS / router / server)
+### 115 file index
 
-> **Deploying the 1.0.0 branch:** see [Deploy 1.0.0 (Chinese)](docs/deploy-1.0.0.md) for Docker Compose source builds, the fnOS ARM FPK flow, environment variables, backup/upgrade steps and uninstall cautions.
+- Settings → 资源与服务 shows index status and supports manual “立即同步”; daily indexing is also available.
+- Indexing only reads metadata (directories/files/videos/subtitles); it does not download or modify files.
+
+## Quick start
+
+### Option 1: Docker Compose (recommended)
+
+See **[docs/deploy-1.0.0.md](docs/deploy-1.0.0.md)** (Chinese) for full steps, environment variables, backup and upgrade notes.
 
 ```bash
-git clone -b release/1.0.0 https://github.com/ZkEdison/mediary-scout.git && cd mediary-scout
+git clone -b release/1.0.0 https://github.com/ZkEdison/mediary-scout.git
+cd mediary-scout
 cp .env.example .env
 # Edit .env: at least WEB_PORT, MEDIA_TRACK_STRM_HOST_DIR and MEDIA_TRACK_PUBLIC_BASE_URL
 docker compose up -d --build web postgres pansou
 ```
 
-Open `http://<host>:3000` and configure it in Settings. Later updates are one click in **Settings → 更新**, or daily on a schedule you set. Build mirrors for mainland China, remote access via Tailscale / Cloudflare Tunnel, multi-user, backups, and a prompt that lets an AI agent deploy it for you are all in the **[deploy guide](docs/deploy.md)** (Chinese).
+Open `http://<NAS-IP>:3000`. A fresh deployment starts with an empty database; configure your own 115 connection, Aliyun Drive (if needed) and AI model in Settings.
 
-| | Desktop app | Docker |
-|---|---|---|
-| Best for | Personal use on Mac / Windows | NAS or server, always on |
-| Scheduled gap-fill | While the app is open | 24/7 |
-| Multi-user | No | Yes |
-| Phone / remote access | This machine only | Tailscale / Cloudflare Tunnel |
+### Option 2: fnOS ARM FPK
 
-Either way, bringing your own OpenAI-compatible AI model endpoint is an optional upgrade (the key stays in your own instance). Without a configured AI model, the app defaults to Kilo Code's free public model pool (no signup needed; the acquisition conversation context - search queries, task and message content, candidate results, file names - is sent to Kilo and its upstream model providers). Metadata works out of the box. Resource search uses PanSou: Docker bundles one, the desktop app defaults to a public instance you can swap for your own in Settings; Prowlarr can be added for magnets.
+- Release assets: `mediary-scout-test-1.0.0-arm.fpk`, `SHA256SUMS-1.0.0.txt`
+- This is an **unsigned ARM64 development/test package**: app name `mediary-scout-test`, default port `3010`, isolated from an existing port-3000 deployment.
+- **The FPK does not contain a Docker image.** The target NAS must already have an ARM64 image built from this branch (`mediary-scout-fnos-web:latest`), or you must set a reachable Web image in the install wizard.
+- Back up the database and STRM directory before uninstalling/reinstalling: in practice App Center uninstall may remove `/vol1/@appdata/mediary-scout-test`.
 
-## Supported drives
+See **[docs/fnos-fpk.md](docs/fnos-fpk.md)** and **[docs/deploy-1.0.0.md](docs/deploy-1.0.0.md)** for details.
 
-When multiple drives are connected, the agent unifies all drive pools, checks live free space before every transfer, and can even complete a single season across multiple drives ([Multi-Drive Agent overview](https://mediaryscout.app/features/multi-drive-agent/)):
+## Basic workflow
 
-- **Quark**: share-link transfer; QR login; the largest pool on PanSou.
-- **UC Drive**: share-link transfer; QR login; generous free storage.
-- **115**: share links + magnets; QR login.
-- **123**: share links + magnets; free accounts can transfer; QR login. [Setup](docs/deploy.md#123网盘连接)
-- **GuangYaPan (光鸭)**: share links + magnets; paste a token to log in. [Setup](docs/deploy.md#光鸭云盘guangyapan连接)
-- **Tianyi (天翼)**: share-link transfer; QR login; few movies. [Setup](docs/deploy.md#天翼云盘连接)
+1. **Settings** → connect 115 (and Aliyun Drive if using Aliyun shares; configure an AI model if needed).
+2. **分享入库** → paste an Aliyun or 115 share link → analyze → confirm title/year/type/season → start import.
+3. Import registers the library entry, normalizes 115 names, scans subtitles and regenerates STRM.
+4. For manual cleanup use **预览 LitePan 整理** → review plan → **确认执行整理**; use **从 115 补登记旧作品** for older 115 folders.
+5. Check the STRM output directory and `MEDIA_TRACK_PUBLIC_BASE_URL` in Settings → 资源与服务.
+6. Add the host STRM directory to fnOS Media / Emby / Jellyfin and scan.
 
-Per-drive resource counts, and why only these six: [Cloud drive comparison](https://mediaryscout.app/guides/which-cloud-drive/) · [drive evaluations](docs/drive-brand-evaluations.md) (Chinese).
+## Current limitations
+
+- The built-in **Virtual Emby server is not included** in this branch; playback uses STRM + 302 or your own media server.
+- No desktop app release is published on this branch; use Docker Compose or the fnOS FPK.
+- 1.0.0 validates the **115 library + Aliyun/115 share-import** path. Upstream code for other drives and Agent search/acquisition remains in the repo but is not covered by this release validation.
+- Share imports automatically normalize and sync STRM; Agent acquisitions do not have an automatic normalization hook yet — run “预览 LitePan 整理” manually after them.
+- Sidecar subtitles exist only where the source provides them; embedded subtitles are not extracted. The 115 share analyzer may show a file count of 0 when the share root is a folder; importing still works.
+- No public Docker/GHCR image is published with the Release yet; build the image locally or obtain it from the publisher.
+
+## Security and data
+
+- Each deployment starts with a **fresh database** and contains no one else's test data, 115 cookies, Aliyun tokens, model keys or library records.
+- Never commit `.env`, cookies, tokens or database backups to Git or share them with others.
+- Backups may contain credentials; store and clean them carefully.
+- All media comes from your own drive; Mediary Scout only performs file operations and 302 redirects.
 
 ## More docs
 
-- [Deploy 1.0.0 (Chinese)](docs/deploy-1.0.0.md): Docker Compose, fnOS ARM FPK, environment variables, backup and upgrades
-- [Official Website (English)](https://mediaryscout.app/en/) · [Guides & Tutorials Hub](https://mediaryscout.app/guides/) · [Mediary Scout vs. MoviePilot / Sonarr](https://mediaryscout.app/compare/mediary-scout-vs-moviepilot-sonarr/)
-- [Built-in Virtual Emby](docs/virtual-emby.md) (Chinese): zero STRM, zero FUSE mounts, zero library scans — stream all six drives and external subtitles directly
-- [Deploy guide](https://mediaryscout.app/guides/docker-nas-deploy/) ([repo docs](docs/deploy.md))
-- [Agent API](https://mediaryscout.app/features/agent-api/) ([repo docs](docs/agent-api.md)): let coding agents such as Claude Code, Codex, or OpenClaw drive Mediary Scout
-- [Smart Search & Subtitles](https://mediaryscout.app/features/smart-search-and-subtitles/) · [Search and web research](docs/web-research.md) (Chinese): describe a plot, or how shows without official seasons map to episode numbers
-- [Architecture overview](docs/architecture.md)
+- [Deploy 1.0.0](docs/deploy-1.0.0.md) (Chinese)
+- [fnOS ARM FPK project](docs/fnos-fpk.md) (Chinese)
+- [STRM + subtitles on fnOS](docs/strm-feiniu.md) (Chinese)
+- [Upstream project](https://github.com/fancydirty/mediary-scout) (full upstream Agent/multi-drive features; some content does not apply to this branch)
 
 ## Disclaimer
 
-Mediary Scout is open-source, self-hosted software. It is not offered, and never will be offered, as a hosted service: you run your own instance and bring your own drive and AI model credentials. It performs the same file operations you could do by hand in your own cloud drive. See [project positioning](docs/distribution-and-legal-positioning.md). Not affiliated with 115, Quark, UC, GuangYaPan, 123, Tianyi, TMDB, or any indexer.
+Mediary Scout is open-source, self-hosted software. It is not a hosted service. Use it only with your own cloud drives and media you have the right to access. It is not affiliated with 115, Aliyun Drive, Quark, TMDB or any indexer.
 
-## Credits
+## Credits and license
 
-- [PanSou](https://github.com/fish2018/pansou-web): resource search backend
-- [Prowlarr](https://github.com/Prowlarr/Prowlarr): indexer manager (optional)
-- [p115client](https://github.com/ChenyangGao/p115client): 115 API reference
-- [p123client](https://github.com/ChenyangGao/p123client): 123 API reference
-- [AList](https://github.com/AlistGo/alist): GuangYaPan API reference (`drivers/guangyapan`)
-- [cloud189-auto-save](https://github.com/1307super/cloud189-auto-save) / [cloudpan189-api](https://github.com/tickstep/cloudpan189-api): Tianyi API references
-- [TMDB](https://www.themoviedb.org/): metadata (this product is not endorsed or certified by TMDB)
-
-## Star History
-<a href="https://www.star-history.com/?repos=fancydirty%2Fmediary-scout&type=date&legend=top-left">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=fancydirty/mediary-scout&type=date&theme=dark&legend=top-left&sealed_token=SyhZxdVgoG8rffU_0ypYi7eroHlPNo9kj1V0_4F2L1vJ_C_Yw_DBBmDqGADi7kl916TTZJ8nmCCIK6osu_tfo__vf8AfSlwqk176hnpqc_oIg_PcmKuulA" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=fancydirty/mediary-scout&type=date&legend=top-left&sealed_token=SyhZxdVgoG8rffU_0ypYi7eroHlPNo9kj1V0_4F2L1vJ_C_Yw_DBBmDqGADi7kl916TTZJ8nmCCIK6osu_tfo__vf8AfSlwqk176hnpqc_oIg_PcmKuulA" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=fancydirty/mediary-scout&type=date&legend=top-left&sealed_token=SyhZxdVgoG8rffU_0ypYi7eroHlPNo9kj1V0_4F2L1vJ_C_Yw_DBBmDqGADi7kl916TTZJ8nmCCIK6osu_tfo__vf8AfSlwqk176hnpqc_oIg_PcmKuulA" />
-  </picture>
-</a>
+- Upstream: [fancydirty/mediary-scout](https://github.com/fancydirty/mediary-scout)
+- Resource search backend: [PanSou](https://github.com/fish2018/pansou-web)
+- 115 API reference: [p115client](https://github.com/ChenyangGao/p115client)
+- Metadata: [TMDB](https://www.themoviedb.org/) (not endorsed or certified by TMDB)
+- License: [0BSD](LICENSE)
