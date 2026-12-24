@@ -331,6 +331,40 @@ describe("TaskSandbox — replace", () => {
     expect(results).toHaveLength(3);
   });
 
+  it("attributes files moved from staging when a large transfer's materialized list is incomplete", async () => {
+    const { sandbox, storage, old13, rejectE24 } = await setup();
+    // Simulate 115 still populating a huge share when transfer() snapshots it:
+    // the transfer succeeds and the file is in staging, but materializedFileIds
+    // missed it (just like the 293-of-2485 Boruto list in the Naruto 4K pack).
+    const realTransfer = storage.transferCandidate.bind(storage);
+    storage.transferCandidate = async (input) => {
+      const attempt = await realTransfer(input);
+      if (input.candidateId === "cand_new13") return { ...attempt, materializedFileIds: [] };
+      return attempt;
+    };
+    await sandbox.rejectCurrentSource({ rejections: [{ episode: "S01E13", fileIds: [old13] }], reason: "换高清" });
+    await rejectE24();
+    const snap = (await sandbox.searchResources("Show")).snapshot!;
+    const out = await sandbox.transferCandidate({ snapshotId: snap.id, candidateId: "cand_new13" });
+    expect(out.attempt.materializedFileIds).toEqual([]);
+    const staged = (await sandbox.inspectStaging()).find((file) => file.path.includes("13"))!;
+    await sandbox.moveToSeason({ moves: [{ season: 1, fileIds: [staged.id] }] });
+    await sandbox.markObtained({ codes: ["S01E13"] });
+    const up = await sandbox.reportReplacement({
+      results: [
+        {
+          episode: "S01E13",
+          outcome: "replaced",
+          candidateId: "cand_new13",
+          fileIds: [staged.id],
+          note: "大包转存记录不完整但已实际移入",
+        },
+      ],
+    });
+    expect(up.recorded).toBe(1);
+    expect(up.ignored).toEqual([]);
+  });
+
   it("markObtained of a requested or rejected episode is refused until a transfer lands this run (the old file does not count)", async () => {
     const { sandbox, old13, old24, rejectE24 } = await setup();
     await expect(sandbox.markObtained({ codes: ["S01E13"] })).rejects.toThrow(/SANDBOX_REPLACEMENT_NOT_LANDED: S01E13/);

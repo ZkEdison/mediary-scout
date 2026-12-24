@@ -529,6 +529,15 @@ export class TaskSandbox {
    *  a made-up id never counts. Where such a file is NOW is read from the target dirs
    *  when the agent reports (reportReplacement). */
   private readonly materializedBy = new Map<string, string>();
+  /** The latest candidate that landed files this run. A huge 115 share can still
+   *  be populating subfolders when transfer() takes its after-snapshot, so the
+   *  recorded materializedFileIds may cover only one subfolder (e.g. 293 Boruto
+   *  files of a 2485-file 3-series pack while the 220 Naruto files arrived a bit
+   *  later). Files the agent actually moved out of THIS run's staging are still
+   *  new files from a landed candidate; moveToSeason attributes any such id that
+   *  the transfer record missed to this latest landed candidate so replacement
+   *  verification can still accept them. */
+  private lastLandedCandidateId: string | null = null;
   /** file id → where it stands. Only "kept" made it into a target directory.
    *  A movie lands in its own directory, so those files start kept. Anything
    *  still "staging" when fate is read (end of run) was thrown away, same as
@@ -1089,6 +1098,7 @@ export class TaskSandbox {
     }
     if (attempt.status === "succeeded" || attempt.materializedFileIds.length > 0) {
       this.succeededCandidates.add(input.candidateId);
+      this.lastLandedCandidateId = input.candidateId;
       this.recordMaterialized(input.candidateId, attempt.materializedFileIds);
     }
     // An empty id list landed nothing, even when the status says succeeded.
@@ -1196,6 +1206,7 @@ export class TaskSandbox {
       // The loop still stops only on succeeded.
       if (attempt.status === "succeeded" || attempt.materializedFileIds.length > 0) {
         this.succeededCandidates.add(candidateId);
+        this.lastLandedCandidateId = candidateId;
         this.recordMaterialized(candidateId, attempt.materializedFileIds);
       }
       if (attempt.materializedFileIds.length > 0) this.keepLink(candidateId);
@@ -1298,6 +1309,16 @@ export class TaskSandbox {
         // A movie's target IS staging, so those files were already kept at landing.
         // 115 can answer ok:false and return moved: [] — those files are still in staging.
         if (move.targetDir !== this.stagingDirectoryId) this.markKept(moved.moved);
+        // Large 115 shares can be only partially listed at transfer time. Anything
+        // actually moved out of this run's staging is still a new file from a
+        // landed candidate; attribute missed ids so reportReplacement can verify it.
+        if (this.lastLandedCandidateId) {
+          for (const fileId of moved.moved) {
+            if (!this.materializedBy.has(fileId)) {
+              this.materializedBy.set(fileId, this.lastLandedCandidateId);
+            }
+          }
+        }
         if (moved.moved.length !== move.fileIds.length) {
           throw new Error(`moveFiles moved ${moved.moved.length} of ${move.fileIds.length}`);
         }
