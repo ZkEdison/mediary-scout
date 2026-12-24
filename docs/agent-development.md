@@ -433,7 +433,7 @@ gh release edit v1.0.0 --title "巡影 1.0.0（今日最终版）" --notes-file 
 - **token / 凭据红线（每次提交前必查）**：不要把以下内容写进日志、文档、提交、聊天或截图：115 Cookie、阿里云盘 refresh token、STRM token、haisou/prowlarr/LLM API key、数据库密码、GitHub token；也不要写带 token 的 URL、二维码/登录 token、token 截图、日志/DB 导出/备份、`.env`，以及真实值的片段/掩码/长度/提取方式。
 - 文档、测试、注释只能写占位符（`<API_KEY>`、`test-token`、`idr_test`）或环境变量名；脚本凭据一律 `process.env.*` 或 ignored `.env`。
 - 提交前运行 `npm run check:secrets`（`node scripts/check-secrets.mjs`，扫描 tracked + staged）并人工 review `git diff --cached`；发现真实凭据须移除并**轮换**，已推送的按已泄漏处理。
-- 2026-12-24 安全清理：移除了 `scripts/prowlarr-e2e.mts`、`scripts/prowlarr-115-e2e.mjs` 中的旧硬编码 Prowlarr API key（改为 `PROWLARR_API_KEY` / `PROWLARR_BASE_URL` 环境变量）和 `apps/web/app/api/uc/qrcode/image/route.test.ts` 里真实形状的 UC token（改为 `test-token`）；把当前 DB 的 6 个凭据值与 tracked 文件比对为 0 命中。这些旧值仍存在于上游历史（`25221b5` 等；旧 Prowlarr key 与当前 DB 的 Prowlarr key 不同），若仍有效请轮换。
+- 2026-12-24 安全清理：移除了 `scripts/prowlarr-e2e.mts`、`scripts/prowlarr-115-e2e.mjs` 中的旧硬编码 Prowlarr API key（改为 `PROWLARR_API_KEY` / `PROWLARR_BASE_URL` 环境变量）和 `apps/web/app/api/uc/qrcode/image/route.test.ts` 里真实形状的 UC token（改为 `test-token`）；把当前 DB 的 6 个凭据值与 tracked 文件及完整历史比对为 0 命中。这些旧值仍存在于上游历史（`25221b5` 等；旧 Prowlarr key 与当前 DB 的 Prowlarr key 不同）。**用户确认这些是上游历史旧值、不是本实例/用户凭据，无需处理**：不轮换本实例 key、不重写历史，仅保留记录。
 - 调试 SQL 只查 key 名/长度/是否存在；输出凭据时不要原样打印。
 - `/vol1/1000/strm` 现在是巡影的 STRM 输出目录；除非用户明确要求重新生成/清理，不要删除。清理前先备份（旧 strmgen 备份见 §5）。
 - 不要删除运行中的 `mediary-scout-test-*`、`prowlarr`、`cloudflared`、`v2raya`、`cli-proxy-api`。`strmgen` 容器已停用并移除；若需回滚 quark STRM：其源文件在 `/vol1/@appshare/OpenCode/projects/strmgen`，旧文件在 `/work/backup-strmgen-20261224-2305.tar.gz`。

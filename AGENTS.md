@@ -55,7 +55,7 @@ git diff --cached       # 人工确认没有 token 相关值/截图/日志/备�
 ```
 
 - 发现真实凭据：先从工作区/暂存区移除并**轮换该凭据**，再提交；不能只删文件就认为安全。若已经推到远端，按已泄漏处理。
-- 已知上游遗留（2026-12-24 已从当前文件移除，但仍在旧 Git 历史里）：两个 `scripts/prowlarr-*` 脚本曾硬编码一个旧 Prowlarr API key（**与当前 DB 里的 Prowlarr key 不同**）；`apps/web/app/api/uc/qrcode/image/route.test.ts` 曾带一个真实 UC 登录内容形状的 token。旧 key 若仍有效请轮换；历史提交 `25221b5`、`cc79421`、`7ddd472`、`be16c8d` 中仍可检索到。
+- 已知上游遗留（2026-12-24 已从当前文件移除，但仍在旧 Git 历史里）：两个 `scripts/prowlarr-*` 脚本曾硬编码一个旧 Prowlarr API key（**与当前 DB 里的 Prowlarr key 不同**）；`apps/web/app/api/uc/qrcode/image/route.test.ts` 曾带一个真实 UC 登录内容形状的 token。**用户已确认这些是上游历史旧值、不是本实例/用户自己的凭据，无需处理**：不轮换本实例 key、不重写 Git 历史，仅作记录。
 
 ## 待办优先级
 
